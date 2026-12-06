@@ -21,7 +21,11 @@
     MouseEnter="Window_MouseEnter"
     MouseLeave="Window_MouseLeave"
     ShowInTaskbar="False"
+    SnapsToDevicePixels="True"
+    TextOptions.TextFormattingMode="Display"
+    TextOptions.TextRenderingMode="Grayscale"
     Topmost="False"
+    UseLayoutRounding="True"
     WindowStyle="None">
 
     <Window.Resources>
@@ -366,9 +370,11 @@
                     </Grid.ColumnDefinitions>
 
                     <ScrollViewer
+                        x:Name="TabBarScroller"
                         VerticalAlignment="Center"
                         HorizontalScrollBarVisibility="Hidden"
-                        VerticalScrollBarVisibility="Disabled">
+                        VerticalScrollBarVisibility="Disabled"
+                        PreviewMouseWheel="TabBarScroller_PreviewMouseWheel">
                         <ListBox
                             x:Name="TabBar"
                             Background="Transparent"

@@ -11,6 +11,9 @@
     MinHeight="600"
     FontFamily="{DynamicResource CustomFontFamily}"
     WindowStartupLocation="CenterScreen"
+    SnapsToDevicePixels="True"
+    TextOptions.TextFormattingMode="Display"
+    UseLayoutRounding="True"
     Closing="Window_Closing"
     WindowBackdropType="Mica"
     ExtendsContentIntoTitleBar="True"
@@ -54,19 +57,32 @@
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="Button">
-                        <Border x:Name="Bg"
-                                Background="{TemplateBinding Background}"
-                                CornerRadius="{DynamicResource CustomCornerRadiusSmall}"
-                                Padding="{TemplateBinding Padding}">
-                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"
-                                              TextElement.Foreground="{TemplateBinding Foreground}" />
-                        </Border>
+                        <Grid>
+                            <Border x:Name="Bg"
+                                    Background="{TemplateBinding Background}"
+                                    CornerRadius="{DynamicResource CustomCornerRadiusSmall}"
+                                    Padding="{TemplateBinding Padding}">
+                                <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"
+                                                  TextElement.Foreground="{TemplateBinding Foreground}" />
+                            </Border>
+                            <Border x:Name="FocusRing"
+                                    Margin="-2"
+                                    CornerRadius="{DynamicResource CustomCornerRadiusSmall}"
+                                    BorderBrush="{DynamicResource CustomFocusRingBrush}"
+                                    BorderThickness="2"
+                                    Visibility="Collapsed"
+                                    SnapsToDevicePixels="True"
+                                    IsHitTestVisible="False" />
+                        </Grid>
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsMouseOver" Value="True">
                                 <Setter TargetName="Bg" Property="Opacity" Value="0.88" />
                             </Trigger>
                             <Trigger Property="IsPressed" Value="True">
                                 <Setter TargetName="Bg" Property="Opacity" Value="0.75" />
+                            </Trigger>
+                            <Trigger Property="IsKeyboardFocused" Value="True">
+                                <Setter TargetName="FocusRing" Property="Visibility" Value="Visible" />
                             </Trigger>
                             <Trigger Property="IsEnabled" Value="False">
                                 <Setter TargetName="Bg" Property="Opacity" Value="0.4" />
@@ -242,16 +258,29 @@
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="Button">
-                        <Border x:Name="PillBorder"
-                                Background="{TemplateBinding Background}"
-                                CornerRadius="6"
-                                Padding="{TemplateBinding Padding}">
-                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"
-                                              TextElement.Foreground="{TemplateBinding Foreground}" />
-                        </Border>
+                        <Grid>
+                            <Border x:Name="PillBorder"
+                                    Background="{TemplateBinding Background}"
+                                    CornerRadius="6"
+                                    Padding="{TemplateBinding Padding}">
+                                <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"
+                                                  TextElement.Foreground="{TemplateBinding Foreground}" />
+                            </Border>
+                            <Border x:Name="FocusRing"
+                                    Margin="-2"
+                                    CornerRadius="7"
+                                    BorderBrush="{DynamicResource CustomFocusRingBrush}"
+                                    BorderThickness="2"
+                                    Visibility="Collapsed"
+                                    SnapsToDevicePixels="True"
+                                    IsHitTestVisible="False" />
+                        </Grid>
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsMouseOver" Value="True">
                                 <Setter TargetName="PillBorder" Property="Opacity" Value="0.85" />
+                            </Trigger>
+                            <Trigger Property="IsKeyboardFocused" Value="True">
+                                <Setter TargetName="FocusRing" Property="Visibility" Value="Visible" />
                             </Trigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>
@@ -270,7 +299,22 @@
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="ListBoxItem">
-                        <ContentPresenter />
+                        <Grid>
+                            <ContentPresenter />
+                            <Border x:Name="FocusRing"
+                                    Margin="-3"
+                                    CornerRadius="10"
+                                    BorderThickness="2"
+                                    BorderBrush="{DynamicResource CustomFocusRingBrush}"
+                                    Visibility="Collapsed"
+                                    SnapsToDevicePixels="True"
+                                    IsHitTestVisible="False" />
+                        </Grid>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsKeyboardFocused" Value="True">
+                                <Setter TargetName="FocusRing" Property="Visibility" Value="Visible" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
                     </ControlTemplate>
                 </Setter.Value>
             </Setter>
@@ -372,9 +416,12 @@
 
                         <StackPanel x:Name="AboutGrid">
                             <StackPanel Orientation="Horizontal" Margin="0,0,0,2">
-                                <Border Width="54" Height="54" CornerRadius="13" ClipToBounds="True"
+                                <Border Width="54" Height="54" CornerRadius="13"
                                         Margin="0,0,16,0" VerticalAlignment="Center"
                                         Background="{DynamicResource ApplicationBackgroundBrush}">
+                                    <Border.Clip>
+                                        <RectangleGeometry Rect="0,0,54,54" RadiusX="13" RadiusY="13" />
+                                    </Border.Clip>
                                     <MediaElement x:Name="HomeLogoAnim" Width="54" Height="54"
                                                   Stretch="UniformToFill" LoadedBehavior="Manual"
                                                   ScrubbingEnabled="False" IsMuted="True"
@@ -537,6 +584,7 @@
                                         <TextBlock Text="Your fences" FontWeight="SemiBold" Margin="0,0,0,8" />
                                         <ui:ListView x:Name="FenceListBox" AutomationProperties.Name="Your fences" MinHeight="240" MaxHeight="420"
                                                      BorderThickness="0" Background="Transparent"
+                                                     PreviewMouseWheel="ThemeGallery_PreviewMouseWheel"
                                                      SelectionChanged="FenceListBox_SelectionChanged" />
                                         <TextBlock x:Name="NoFencesHint" Style="{StaticResource FieldLabel}"
                                                    Margin="0,8,0,0" TextWrapping="Wrap" Visibility="Collapsed"

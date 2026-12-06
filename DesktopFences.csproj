@@ -8,38 +8,34 @@
 		<UseWPF>true</UseWPF>
 		<UseWindowsForms>true</UseWindowsForms>
 		<AllowUnsafeBlocks>True</AllowUnsafeBlocks>
-		<GeneratePackageOnBuild Condition="'$(Configuration)' == 'Release'">True</GeneratePackageOnBuild>
 		<PublishReadyToRun>true</PublishReadyToRun>
-		<TieredCompilation>true</TieredCompilation>
 		<DefaultItemExcludes>$(DefaultItemExcludes);tests\**</DefaultItemExcludes>
 
 		<ApplicationIcon>Assets\FF 256.ico</ApplicationIcon>
 
 		<ApplicationManifest>app.manifest</ApplicationManifest>
 
-		<NoWarn>$(NoWarn);WFAC010;WFO0003;JS01;JN01;JS02;JN02;JS03;JN03</NoWarn>
+		<NoWarn>$(NoWarn);WFO0003</NoWarn>
 
-		<BaseOutputPath>bin\</BaseOutputPath>
 		<Title>Fluid.Fences</Title>
 		<PackageLicenseFile>LICENSE</PackageLicenseFile>
 		<PackageRequireLicenseAcceptance>True</PackageRequireLicenseAcceptance>
 		<AssemblyTitle>FluidFences</AssemblyTitle>
 		<StartupObject>DesktopFences.App</StartupObject>
-		<Copyright>2026</Copyright>
+		<Copyright>Copyright (c) 2026 Dave-Debugs</Copyright>
 		<PackageProjectUrl>https://github.com/Dave-Debugs/Fluid.Fences</PackageProjectUrl>
 		<PackageIcon>Assets\FF 256.png</PackageIcon>
 		<Description>Fluid Fences is a fast, modern, opensource desktop organization application and Stardock Fences alternative (fencesclone) for Windows 10 and 11. Organize desktop icons, files, and folders into translucent glass desktop fences with tabs, folder portals, auto-organize, and animated themes.</Description>
 		<RepositoryUrl>https://github.com/Dave-Debugs/Fluid.Fences</RepositoryUrl>
 		<RepositoryType>git</RepositoryType>
-		<PackageTags>Desktop organization;desktop;stardock;fencesclone;fences;desktop fences;opensource;fencesalternative;fluid-fences;windows;wpf;icons;hideicons;productivity;organizer</PackageTags>
+		<PackageTags>desktop-organization;desktop;stardock;fencesclone;fences;desktop-fences;opensource;fencesalternative;fluid-fences;windows;wpf;icons;hideicons;productivity;organizer</PackageTags>
 		<AnalysisLevel>latest-recommended</AnalysisLevel>
 		<PackageReadmeFile>README.md</PackageReadmeFile>
 		<Company>Dave-Debugs</Company>
-		<RootNamespace>DesktopFences</RootNamespace>
 		<PackageId>FluidFences</PackageId>
 		<Authors>Dave-Debugs</Authors>
 		<Product>FluidFences</Product>
-		<Version>2.4.0</Version>
+		<Version>2.4.2</Version>
 	</PropertyGroup>
 
 	<ItemGroup>
@@ -60,14 +56,15 @@
 		<None Update="Assets\easter_rabbit.mp4">
 			<CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
 		</None>
+		<None Remove="Assets\BuyMeACoffeeQR.png" />
 		<None Remove="Assets\FF 256.ico" />
 		<None Remove="Assets\FF 256.png" />
 	</ItemGroup>
 
 	<ItemGroup>
-		<None Include="LICENSE">
+		<None Update="LICENSE">
 			<Pack>True</Pack>
-			<PackagePath>\</PackagePath>
+			<PackagePath>/</PackagePath>
 		</None>
 	</ItemGroup>
 
@@ -76,14 +73,14 @@
 		<Resource Include="Assets\FF 256.ico" />
 		<Resource Include="Assets\FF 256.png">
 			<Pack>True</Pack>
-			<PackagePath>Assets\</PackagePath>
+			<PackagePath>Assets/</PackagePath>
 		</Resource>
 	</ItemGroup>
 
 	<ItemGroup>
 		<None Update="README.md">
 			<Pack>True</Pack>
-			<PackagePath>\</PackagePath>
+			<PackagePath>/</PackagePath>
 		</None>
 	</ItemGroup>
 

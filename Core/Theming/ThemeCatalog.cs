@@ -29,28 +29,31 @@ namespace DesktopFences.Core.Theming
                 [".mp4", ".webm", ".jpg", ".jpeg", ".png", ".gif", ".bmp", ".webp"],
                 StringComparer.OrdinalIgnoreCase);
 
-        public static string? LastImportProblem { get; private set; }
-
-        private static readonly JsonSerializerOptions ReadOptions = new()
+        private static volatile string? _lastImportProblem;
+        public static string? LastImportProblem
         {
-            PropertyNameCaseInsensitive = true,
-            ReadCommentHandling = JsonCommentHandling.Skip,
-            AllowTrailingCommas = true
-        };
-
-        private static readonly JsonSerializerOptions WriteOptions = new()
-        {
-            WriteIndented = true,
-            DefaultIgnoreCondition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull
-        };
+            get => _lastImportProblem;
+            private set => _lastImportProblem = value;
+        }
 
         private sealed record CatalogSnapshot(
             FrozenDictionary<string, ThemeDefinition> ById,
             FrozenDictionary<string, ThemeDefinition> ByName,
-            ThemeDefinition DefaultTheme);
+            ThemeDefinition DefaultTheme,
+            IReadOnlyList<ThemeDefinition> Ordered);
+
+        private static readonly FrozenSet<string> ReservedDeviceNames =
+            FrozenSet.ToFrozenSet(
+                [
+                    "CON", "PRN", "AUX", "NUL",
+                    "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+                    "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9"
+                ],
+                StringComparer.OrdinalIgnoreCase);
 
         private static readonly ObservableCollection<ThemeDefinition> _themes = [];
         private static readonly object _catalogLock = new();
+        private static readonly SemaphoreSlim _mutationGate = new(1, 1);
         private static volatile CatalogSnapshot? _snapshot;
 
         public static ReadOnlyObservableCollection<ThemeDefinition> Themes { get; } = new(_themes);
@@ -63,21 +66,37 @@ namespace DesktopFences.Core.Theming
             get
             {
                 string path = Path.Combine(App.ConfigFolder, "Themes");
-                if (!_userThemeFolderCreated || !string.Equals(_userThemeFolderCache, path, StringComparison.OrdinalIgnoreCase))
+                lock (_catalogLock)
                 {
-                    try
+                    if (!_userThemeFolderCreated || !string.Equals(_userThemeFolderCache, path, StringComparison.OrdinalIgnoreCase))
                     {
-                        Directory.CreateDirectory(path);
-                        _userThemeFolderCache = path;
-                        _userThemeFolderCreated = true;
+                        try
+                        {
+                            Directory.CreateDirectory(path);
+                            _userThemeFolderCache = path;
+                            _userThemeFolderCreated = true;
+                        }
+                        catch { }
                     }
-                    catch { }
                 }
                 return path;
             }
         }
 
         public static void Reload()
+        {
+            _mutationGate.Wait();
+            try
+            {
+                ReloadUnlocked();
+            }
+            finally
+            {
+                _mutationGate.Release();
+            }
+        }
+
+        private static void ReloadUnlocked()
         {
             var builtins = LoadBuiltins().ToList();
             var builtinIds = builtins.Select(t => t.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
@@ -126,16 +145,19 @@ namespace DesktopFences.Core.Theming
             var newSnapshot = new CatalogSnapshot(
                 byIdDict.ToFrozenDictionary(StringComparer.OrdinalIgnoreCase),
                 byNameDict.ToFrozenDictionary(StringComparer.OrdinalIgnoreCase),
-                defaultTheme);
+                defaultTheme,
+                sorted.AsReadOnly());
 
             Interlocked.Exchange(ref _snapshot, newSnapshot);
 
             void ApplyLoaded()
             {
+                var currentSnap = _snapshot;
+                if (currentSnap is null) return;
                 lock (_catalogLock)
                 {
                     _themes.Clear();
-                    foreach (var theme in sorted)
+                    foreach (var theme in currentSnap.Ordered)
                     {
                         _themes.Add(theme);
                     }
@@ -167,7 +189,7 @@ namespace DesktopFences.Core.Theming
                     using Stream? stream = asm.GetManifestResourceStream(name);
                     if (stream is null) continue;
 
-                    theme = JsonSerializer.Deserialize<ThemeDefinition>(stream, ReadOptions);
+                    theme = JsonSerializer.Deserialize(stream, AppJsonReadContext.Default.ThemeDefinition);
                     if (theme is null) continue;
 
                     theme.IsBuiltIn = true;
@@ -217,7 +239,7 @@ namespace DesktopFences.Core.Theming
                 }
 
                 using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
-                var theme = JsonSerializer.Deserialize<ThemeDefinition>(fs, ReadOptions);
+                var theme = JsonSerializer.Deserialize(fs, AppJsonReadContext.Default.ThemeDefinition);
                 if (theme is null) return null;
 
                 theme.IsBuiltIn = false;
@@ -257,6 +279,17 @@ namespace DesktopFences.Core.Theming
             return snap;
         }
 
+        private static CatalogSnapshot EnsureLoadedUnlocked()
+        {
+            var snap = _snapshot;
+            if (snap is null)
+            {
+                ReloadUnlocked();
+                snap = _snapshot!;
+            }
+            return snap;
+        }
+
         public static ThemeDefinition Get(string? idOrName)
         {
             var snap = EnsureLoaded();
@@ -287,28 +320,51 @@ namespace DesktopFences.Core.Theming
         public static async Task<ThemeDefinition> SaveAsync(ThemeDefinition theme, string? newName = null,
                                                             string? overwriteId = null)
         {
-            var (copy, path, json) = PrepareForSave(theme, newName, overwriteId);
-
-            string temp = $"{path}.{Guid.NewGuid():N}.tmp";
-
+            ArgumentNullException.ThrowIfNull(theme);
+            await _mutationGate.WaitAsync().ConfigureAwait(false);
             try
             {
-                await File.WriteAllTextAsync(temp, json).ConfigureAwait(false);
-                File.Move(temp, path, overwrite: true);
+                var (copy, path, json) = PrepareForSaveUnlocked(theme, newName, overwriteId);
+                string temp = $"{path}.{Guid.NewGuid():N}.tmp";
+
+                try
+                {
+                    await File.WriteAllTextAsync(temp, json).ConfigureAwait(false);
+                    File.Move(temp, path, overwrite: true);
+                }
+                finally
+                {
+                    try { if (File.Exists(temp)) File.Delete(temp); } catch { }
+                }
+
+                ReloadUnlocked();
+                return GetFromSnapshot(EnsureLoadedUnlocked(), copy.Id);
             }
             finally
             {
-                try { if (File.Exists(temp)) File.Delete(temp); } catch { }
+                _mutationGate.Release();
             }
-
-            Reload();
-            return Get(copy.Id);
         }
 
         public static ThemeDefinition Save(ThemeDefinition theme, string? newName = null,
                                            string? overwriteId = null)
         {
-            var (copy, path, json) = PrepareForSave(theme, newName, overwriteId);
+            ArgumentNullException.ThrowIfNull(theme);
+            _mutationGate.Wait();
+            try
+            {
+                return SaveUnlocked(theme, newName, overwriteId);
+            }
+            finally
+            {
+                _mutationGate.Release();
+            }
+        }
+
+        private static ThemeDefinition SaveUnlocked(ThemeDefinition theme, string? newName = null,
+                                                    string? overwriteId = null)
+        {
+            var (copy, path, json) = PrepareForSaveUnlocked(theme, newName, overwriteId);
 
             string temp = $"{path}.{Guid.NewGuid():N}.tmp";
             try
@@ -321,15 +377,18 @@ namespace DesktopFences.Core.Theming
                 try { if (File.Exists(temp)) File.Delete(temp); } catch { }
             }
 
-            Reload();
-            return Get(copy.Id);
+            ReloadUnlocked();
+            return GetFromSnapshot(EnsureLoadedUnlocked(), copy.Id);
         }
 
-        private static (ThemeDefinition Copy, string Path, string Json) PrepareForSave(
+        private static ThemeDefinition GetFromSnapshot(CatalogSnapshot snap, string id)
+            => snap.ById.TryGetValue(id, out var found) ? found : snap.DefaultTheme;
+
+        private static (ThemeDefinition Copy, string Path, string Json) PrepareForSaveUnlocked(
             ThemeDefinition theme, string? newName, string? overwriteId = null)
         {
             ArgumentNullException.ThrowIfNull(theme);
-            var snap = EnsureLoaded();
+            var snap = EnsureLoadedUnlocked();
 
             var copy = Clone(theme);
 
@@ -339,13 +398,13 @@ namespace DesktopFences.Core.Theming
             {
                 string slug = Slugify(overwriteId!);
                 if (snap.ById.TryGetValue(slug, out var existing) && existing.IsBuiltIn)
-                    slug = UniqueId(slug);
+                    slug = UniqueIdUnlocked(slug, snap);
                 copy.Id = slug;
             }
             else if (theme.IsBuiltIn)
             {
                 string baseId = Slugify(copy.Name);
-                copy.Id = UniqueId(baseId);
+                copy.Id = UniqueIdUnlocked(baseId, snap);
                 if (string.Equals(copy.Name, theme.Name, StringComparison.Ordinal))
                     copy.Name = $"{theme.Name} (Custom)";
             }
@@ -353,7 +412,7 @@ namespace DesktopFences.Core.Theming
             {
                 string baseId = Slugify(string.IsNullOrWhiteSpace(copy.Id) ? copy.Name : copy.Id);
                 if (string.IsNullOrWhiteSpace(copy.Id) || (snap.ById.TryGetValue(baseId, out var existing) && existing.IsBuiltIn))
-                    copy.Id = UniqueId(baseId);
+                    copy.Id = UniqueIdUnlocked(baseId, snap);
                 else
                     copy.Id = baseId;
             }
@@ -368,7 +427,7 @@ namespace DesktopFences.Core.Theming
 
             copy.SourcePath = fullPath;
 
-            return (copy, fullPath, JsonSerializer.Serialize(copy, WriteOptions));
+            return (copy, fullPath, JsonSerializer.Serialize(copy, ThemeJsonWriteContext.Default.ThemeDefinition));
         }
 
         public static bool Delete(ThemeDefinition theme, bool deleteMedia = true)
@@ -376,6 +435,7 @@ namespace DesktopFences.Core.Theming
             if (theme is null || theme.IsBuiltIn) return false;
             if (string.IsNullOrWhiteSpace(theme.SourcePath)) return false;
 
+            _mutationGate.Wait();
             try
             {
                 string userFolder = Path.GetFullPath(UserThemeFolder);
@@ -385,13 +445,17 @@ namespace DesktopFences.Core.Theming
 
                 if (File.Exists(fullSource)) File.Delete(fullSource);
                 if (deleteMedia) DeleteThemeMediaFiles(theme.Id);
-                Reload();
+                ReloadUnlocked();
                 return true;
             }
             catch (Exception ex)
             {
                 Debug.WriteLine($"[ThemeCatalog] Delete failed: {ex.Message}");
                 return false;
+            }
+            finally
+            {
+                _mutationGate.Release();
             }
         }
 
@@ -454,7 +518,7 @@ namespace DesktopFences.Core.Theming
 
                 File.WriteAllText(
                     Path.Combine(staging, "theme.json"),
-                    JsonSerializer.Serialize(payload, WriteOptions));
+                    JsonSerializer.Serialize(payload, ThemeJsonWriteContext.Default.ThemeDefinition));
 
                 ZipFile.CreateFromDirectory(staging, tempZip, CompressionLevel.Optimal, false);
                 File.Move(tempZip, destinationPath, overwrite: true);
@@ -476,92 +540,102 @@ namespace DesktopFences.Core.Theming
 
         private static ThemeDefinition? ImportCore(string sourcePath)
         {
-            if (Path.GetExtension(sourcePath).Equals(".json", StringComparison.OrdinalIgnoreCase))
-            {
-                var direct = TryLoadFile(sourcePath);
-                if (direct is null) return null;
-                string baseId = Slugify(string.IsNullOrWhiteSpace(direct.Id) ? direct.Name : direct.Id);
-                direct.Id = UniqueId(baseId);
-                return Save(direct);
-            }
-
-            string staging = Path.Combine(Path.GetTempPath(), "ff_import_" + Guid.NewGuid().ToString("N"));
-
+            _mutationGate.Wait();
             try
             {
-                Directory.CreateDirectory(staging);
-                ExtractSafely(sourcePath, staging);
+                var snap = EnsureLoadedUnlocked();
 
-                string manifest = Path.Combine(staging, "theme.json");
-                if (!File.Exists(manifest))
+                if (Path.GetExtension(sourcePath).Equals(".json", StringComparison.OrdinalIgnoreCase))
                 {
-                    manifest = Directory.GetFiles(staging, "*.json", SearchOption.AllDirectories).FirstOrDefault() ?? "";
-                    if (!File.Exists(manifest))
-                    {
-                        LastImportProblem = "Theme package did not contain a theme.json manifest.";
-                        return null;
-                    }
+                    var direct = TryLoadFile(sourcePath);
+                    if (direct is null) return null;
+                    string baseId = Slugify(string.IsNullOrWhiteSpace(direct.Id) ? direct.Name : direct.Id);
+                    direct.Id = UniqueIdUnlocked(baseId, snap);
+                    return SaveUnlocked(direct);
                 }
 
-                var imported = TryLoadFile(manifest);
-                if (imported is null) return null;
+                string staging = Path.Combine(Path.GetTempPath(), "ff_import_" + Guid.NewGuid().ToString("N"));
 
-                string baseId = Slugify(string.IsNullOrWhiteSpace(imported.Id) ? imported.Name : imported.Id);
-                imported.Id = UniqueId(baseId);
-
-                string mediaDir = Path.Combine(staging, "media");
-                if (Directory.Exists(mediaDir))
+                try
                 {
-                    var allowedFiles = Directory.GetFiles(mediaDir)
-                        .Where(f => AllowedMediaExtensions.Contains(Path.GetExtension(f)))
-                        .ToList();
+                    Directory.CreateDirectory(staging);
+                    ExtractSafely(sourcePath, staging);
 
-                    string? chosen = null;
-                    if (!string.IsNullOrWhiteSpace(imported.LoopFile))
+                    string manifest = Path.Combine(staging, "theme.json");
+                    if (!File.Exists(manifest))
                     {
-                        chosen = allowedFiles.FirstOrDefault(f =>
-                            string.Equals(Path.GetFileName(f), imported.LoopFile, StringComparison.OrdinalIgnoreCase));
+                        manifest = Directory.GetFiles(staging, "*.json", SearchOption.AllDirectories).FirstOrDefault() ?? "";
+                        if (!File.Exists(manifest))
+                        {
+                            LastImportProblem = "Theme package did not contain a theme.json manifest.";
+                            return null;
+                        }
                     }
-                    chosen ??= allowedFiles.FirstOrDefault(f =>
-                        Path.GetExtension(f).Equals(".mp4", StringComparison.OrdinalIgnoreCase) ||
-                        Path.GetExtension(f).Equals(".webm", StringComparison.OrdinalIgnoreCase))
-                        ?? allowedFiles.FirstOrDefault();
 
-                    if (chosen is not null)
+                    var imported = TryLoadFile(manifest);
+                    if (imported is null) return null;
+
+                    string baseId = Slugify(string.IsNullOrWhiteSpace(imported.Id) ? imported.Name : imported.Id);
+                    imported.Id = UniqueIdUnlocked(baseId, snap);
+
+                    string mediaDir = Path.Combine(staging, "media");
+                    if (Directory.Exists(mediaDir))
                     {
-                        string target = Path.Combine(UserThemeFolder, "media");
-                        Directory.CreateDirectory(target);
-                        string destFileName = $"{imported.Id}_{Path.GetFileName(chosen)}";
-                        File.Copy(chosen, Path.Combine(target, destFileName), overwrite: true);
-                        imported.LoopFile = destFileName;
+                        var allowedFiles = Directory.GetFiles(mediaDir)
+                            .Where(f => AllowedMediaExtensions.Contains(Path.GetExtension(f)))
+                            .ToList();
+
+                        string? chosen = null;
+                        if (!string.IsNullOrWhiteSpace(imported.LoopFile))
+                        {
+                            chosen = allowedFiles.FirstOrDefault(f =>
+                                string.Equals(Path.GetFileName(f), imported.LoopFile, StringComparison.OrdinalIgnoreCase));
+                        }
+                        chosen ??= allowedFiles.FirstOrDefault(f =>
+                            Path.GetExtension(f).Equals(".mp4", StringComparison.OrdinalIgnoreCase) ||
+                            Path.GetExtension(f).Equals(".webm", StringComparison.OrdinalIgnoreCase))
+                            ?? allowedFiles.FirstOrDefault();
+
+                        if (chosen is not null)
+                        {
+                            string target = Path.Combine(UserThemeFolder, "media");
+                            Directory.CreateDirectory(target);
+                            string destFileName = $"{imported.Id}_{Path.GetFileName(chosen)}";
+                            File.Copy(chosen, Path.Combine(target, destFileName), overwrite: true);
+                            imported.LoopFile = destFileName;
+                        }
+                        else
+                        {
+                            imported.LoopFile = null;
+                        }
                     }
                     else
                     {
                         imported.LoopFile = null;
                     }
-                }
-                else
-                {
-                    imported.LoopFile = null;
-                }
 
-                return Save(imported);
-            }
-            catch (InvalidDataException ex)
-            {
-                ThemeLog.Warn("Import", $"Refused '{Path.GetFileName(sourcePath)}': {ex.Message}");
-                LastImportProblem = ex.Message;
-                return null;
-            }
-            catch (Exception ex)
-            {
-                ThemeLog.Error("Import", ex);
-                LastImportProblem = ex.Message;
-                return null;
+                    return SaveUnlocked(imported);
+                }
+                catch (InvalidDataException ex)
+                {
+                    ThemeLog.Warn("Import", $"Refused '{Path.GetFileName(sourcePath)}': {ex.Message}");
+                    LastImportProblem = ex.Message;
+                    return null;
+                }
+                catch (Exception ex)
+                {
+                    ThemeLog.Error("Import", ex);
+                    LastImportProblem = ex.Message;
+                    return null;
+                }
+                finally
+                {
+                    try { if (Directory.Exists(staging)) Directory.Delete(staging, true); } catch { }
+                }
             }
             finally
             {
-                try { if (Directory.Exists(staging)) Directory.Delete(staging, true); } catch { }
+                _mutationGate.Release();
             }
         }
 
@@ -728,20 +802,21 @@ namespace DesktopFences.Core.Theming
         {
             if (string.IsNullOrWhiteSpace(input)) return "theme";
             string slug = SlugifyRegex().Replace(input.ToLowerInvariant(), "-").Trim('-');
-            return string.IsNullOrEmpty(slug) ? "theme" : slug;
+            if (string.IsNullOrEmpty(slug)) return "theme";
+            return ReservedDeviceNames.Contains(slug) ? $"theme-{slug}" : slug;
         }
 
-        private static string UniqueId(string baseId)
+        private static string UniqueIdUnlocked(string baseId, CatalogSnapshot snap)
         {
             baseId = Slugify(baseId);
             string folder = UserThemeFolder;
-            if (!Exists(baseId) && !File.Exists(Path.Combine(folder, baseId + ".json")))
+            if (!snap.ById.ContainsKey(baseId) && !File.Exists(Path.Combine(folder, baseId + ".json")))
                 return baseId;
 
             for (int i = 2; i < 1000; i++)
             {
                 string candidate = $"{baseId}-{i}";
-                if (!Exists(candidate) && !File.Exists(Path.Combine(folder, candidate + ".json")))
+                if (!snap.ById.ContainsKey(candidate) && !File.Exists(Path.Combine(folder, candidate + ".json")))
                     return candidate;
             }
             return $"{baseId}-{Guid.NewGuid():N}";

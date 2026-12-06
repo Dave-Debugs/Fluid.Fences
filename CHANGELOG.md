@@ -5,6 +5,29 @@ All notable changes to Fluid Fences are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.4.2] - 2026-12-06
+
+### TL;DR
+- **Fences stay put on `Win+D`**: Pressing Show Desktop (or peeking at the desktop) no longer hides your fences. Use `Ctrl+Alt+Z` (Zen Mode) whenever you actually want them out of the way.
+- **Smoother & lighter**: Faster startup and theme switching, less memory used, and wallpaper color matching no longer freezes the screen while updating.
+- **Easier to navigate**: Use your keyboard (arrow keys, `Enter`, `F2`) inside fences, scroll overflowing fence tabs with your mousewheel, and get cleaner alignment across mixed-DPI monitors.
+- **Safer & more reliable**: Deleting your last fence no longer closes the tray app, Settings tabs and scrolling behave properly, and shortcut/updater security checks are tighter across the board.
+
+### Added
+- Added desktop shell pinning (`DesktopShellPinService`) so fences remain visible on the desktop when pressing `Win+D` (Show Desktop) or hovering Aero Peek across Windows 10 and Windows 11 (24H2+), with automatic re-pinning on wallpaper changes, taskbar visibility toggles, and Explorer restarts (`TaskbarCreated`).
+- Added push/PR Continuous Integration workflow (`.github/workflows/ci.yml`), `global.json` SDK pin, and `Core/AppJsonContext.cs` source-generated `System.Text.Json` serialization contexts.
+- Added keyboard accessibility for fence items (`Focusable`, `Enter`/`Space` launch, `F2` rename, arrow-key navigation), `TabBarScroller` horizontal wheel panning, and focus rings on Settings `AccentButton` and `ThemeTabPillButton`.
+- Added unit and regression tests covering desktop shell pinning, `.lnk`/`.url` boundary checks, vault restoration, reserved device names, theme migration, `HexToBrushConverter`, contrast auditing, JSON contexts, and packaged asset/BAML verification (`129` total passing tests).
+
+### Changed
+- Fixed `App` shutdown mode (`OnExplicitShutdown`) so deleting the last fence keeps the tray application alive, synced fence body/DWM acrylic tint on animated theme switches, and offloaded uncached `AutoMatch` wallpaper sampling and cached delete-restore flags off the UI thread.
+- Synchronized `ThemeCatalog` mutations and snapshot reloads, serialized fence deletion/merge cleanup with `_saveGate`, hardened `MainWindow` portal timers and `async void` exception handling, and reduced allocations in `WallpaperSampler`, `ThemeEngine`, and `FenceVaultService`.
+- Cleaned up `DesktopFences.csproj`, `app.manifest`, `.editorconfig`, and `.github/workflows/publish-nuget.yml` so `dotnet pack` emits a single tagged `.nupkg` without dual-packing or version drift.
+
+### Fixed
+- Fixed by-value `NativeSize` marshalling in `IShellItemImageFactory.GetImage`, signed integer wraparound in `ShellLinkParser.ParseLnkBytes`, section-scoped first-match `.url` parsing, and trailing-dot/UNC `WorkingDirectory` launch checks.
+- Fixed manual redirect host validation in `Updater`, mixed-DPI fence restore/drag/tear-off positioning, Settings single-instance `"Edit Color..."` tab routing, `FenceListBox` wheel scrolling, gallery keyboard focus rings, and `HomeLogoAnim` corner clipping.
+
 ## [2.4.0] - 2026-11-19
 
 ### Added

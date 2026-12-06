@@ -1,4 +1,6 @@
 using System;
+using System.Buffers;
+using System.Collections.Generic;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Threading;
@@ -101,6 +103,45 @@ namespace DesktopFences.Core.Theming
             return null;
         }
 
+        private static byte[] DownsampleFrameBgra(byte[] bgra, int width, int height, out int sampledWidth, out int sampledHeight)
+        {
+            const int MaxSamples = 8_192;
+            int totalPixels = width * height;
+            if (totalPixels <= MaxSamples)
+            {
+                sampledWidth = width;
+                sampledHeight = height;
+                return bgra;
+            }
+
+            int step = Math.Max(1, (int)Math.Sqrt(totalPixels / (double)MaxSamples));
+            sampledWidth = (width + step - 1) / step;
+            sampledHeight = (height + step - 1) / step;
+            var compact = new byte[sampledWidth * sampledHeight * 4];
+
+            int dst = 0;
+            for (int y = 0; y < height; y += step)
+            {
+                int srcRow = y * width * 4;
+                for (int x = 0; x < width; x += step)
+                {
+                    int src = srcRow + x * 4;
+                    if (src + 3 < bgra.Length && dst + 3 < compact.Length)
+                    {
+                        compact[dst++] = bgra[src];
+                        compact[dst++] = bgra[src + 1];
+                        compact[dst++] = bgra[src + 2];
+                        compact[dst++] = bgra[src + 3];
+                    }
+                    else
+                    {
+                        dst += 4;
+                    }
+                }
+            }
+            return compact;
+        }
+
         public static async Task<WallpaperSample?> CaptureManyAsync(
             int frames = 5,
             int delayMs = 300,
@@ -127,17 +168,18 @@ namespace DesktopFences.Core.Theming
 
                 if (frame.Source == WallpaperSource.StaticFile) return frame;
 
+                byte[] compact = DownsampleFrameBgra(frame.Bgra, frame.Width, frame.Height, out int w, out int h);
                 if (pooled is null)
                 {
-                    width = frame.Width;
-                    height = frame.Height;
-                    frameBytes = frame.Bgra.Length;
+                    width = w;
+                    height = h;
+                    frameBytes = compact.Length;
                     source = frame.Source;
                     pooled = new byte[frames * frameBytes];
                 }
-                if (frame.Width != width || frame.Height != height || frame.Bgra.Length != frameBytes) continue;
+                if (w != width || h != height || compact.Length != frameBytes) continue;
 
-                Buffer.BlockCopy(frame.Bgra, 0, pooled, offset, frameBytes);
+                Buffer.BlockCopy(compact, 0, pooled, offset, frameBytes);
                 offset += frameBytes;
 
                 if (i < frames - 1)
@@ -306,12 +348,19 @@ namespace DesktopFences.Core.Theming
 
                 if (string.IsNullOrWhiteSpace(path))
                 {
-                    var buffer = new char[520];
-                    if (!SystemParametersInfo(SPI_GETDESKWALLPAPER, buffer.Length, buffer, 0))
-                        return null;
+                    char[] buffer = ArrayPool<char>.Shared.Rent(520);
+                    try
+                    {
+                        if (!SystemParametersInfo(SPI_GETDESKWALLPAPER, 520, buffer, 0))
+                            return null;
 
-                    int end = Array.IndexOf(buffer, '\0');
-                    path = new string(buffer, 0, end < 0 ? buffer.Length : end);
+                        int end = buffer.AsSpan(0, 520).IndexOf('\0');
+                        path = new string(buffer, 0, end < 0 ? 520 : end);
+                    }
+                    finally
+                    {
+                        ArrayPool<char>.Shared.Return(buffer);
+                    }
                 }
 
                 if (string.IsNullOrWhiteSpace(path) || !File.Exists(path)) return null;

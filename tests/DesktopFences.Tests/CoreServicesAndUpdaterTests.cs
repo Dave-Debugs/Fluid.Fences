@@ -2,6 +2,7 @@ using System;
 using System.IO;
 using System.Linq;
 using System.Text;
+using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Media;
 using Color = System.Windows.Media.Color;
@@ -12,7 +13,11 @@ using Xunit;
 
 namespace DesktopFences.Tests
 {
-    public class CoreServicesAndUpdaterTests
+    [CollectionDefinition("ConfigIsolated", DisableParallelization = true)]
+public sealed class ConfigIsolatedCollection;
+
+[Collection("ConfigIsolated")]
+public class CoreServicesAndUpdaterTests
     {
         [Fact]
         public void Updater_ParseExpectedHash_ParsesCoreutilsFormat()
@@ -116,9 +121,6 @@ namespace DesktopFences.Tests
         public void FenceVaultService_SanitizeFenceId_GeneratesGuidForInvalidOrDangerousIds(string? input)
         {
             string sanitized = FenceVaultService.SanitizeFenceId(input);
-            sanitized.Should().NotBeNullOrWhiteSpace();
-            sanitized.Should().NotBe(".");
-            sanitized.Should().NotBe("..");
             Guid.TryParse(sanitized, out _).Should().BeTrue();
         }
 
@@ -149,16 +151,31 @@ namespace DesktopFences.Tests
         public async Task ThemeUtility_GetDominantWallpaperColor_IsThreadSafe()
         {
             ThemeUtility.InvalidateWallpaperCache();
-
-            var tasks = Enumerable.Range(0, 4)
-                .Select(_ => Task.Run(() => ThemeUtility.GetDominantWallpaperColor()))
-                .ToArray();
-
-            Color[] results = await Task.WhenAll(tasks);
-            results.Should().HaveCount(4);
-            foreach (var col in results)
+            int sampleCalls = 0;
+            ThemeUtility.SamplerOverride = () =>
             {
-                col.A.Should().Be(255);
+                Interlocked.Increment(ref sampleCalls);
+                Thread.Sleep(25);
+                return Color.FromRgb(42, 130, 210);
+            };
+
+            try
+            {
+                var tasks = Enumerable.Range(0, 4)
+                    .Select(_ => Task.Run(() => ThemeUtility.GetDominantWallpaperColor()))
+                    .ToArray();
+
+                Color[] results = await Task.WhenAll(tasks);
+                results.Should().HaveCount(4);
+                sampleCalls.Should().Be(1);
+                results.Should().AllSatisfy(col => col.Should().Be(Color.FromRgb(42, 130, 210)));
+                ThemeUtility.TryGetCachedWallpaperColor(out Color cached).Should().BeTrue();
+                cached.Should().Be(Color.FromRgb(42, 130, 210));
+            }
+            finally
+            {
+                ThemeUtility.SamplerOverride = null;
+                ThemeUtility.InvalidateWallpaperCache();
             }
         }
 

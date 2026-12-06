@@ -1,8 +1,7 @@
 # Top-most EditorConfig file
 root = true
 
-[*.cs]
-# Suppress third-party JSON DTO analyzer messages on WPF UI Windows
+[{Main Window/*.cs,Settings Window/*.cs}]
 dotnet_diagnostic.JS01.severity = none
 dotnet_diagnostic.JS02.severity = none
 dotnet_diagnostic.JS03.severity = none

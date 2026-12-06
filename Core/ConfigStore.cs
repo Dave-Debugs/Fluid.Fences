@@ -3,19 +3,13 @@ using System.IO;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using DesktopFences.Core;
 
 namespace DesktopFences
 {
     public static class ConfigStore
     {
         private static readonly SemaphoreSlim _gate = new(1, 1);
-
-        private static readonly JsonSerializerOptions WriteOptions = new() { WriteIndented = true };
-        private static readonly JsonSerializerOptions ReadOptions = new()
-        {
-            PropertyNameCaseInsensitive = true,
-            AllowTrailingCommas = true
-        };
 
         public static string Path => System.IO.Path.Combine(App.ConfigFolder, "global_config.json");
 
@@ -89,7 +83,7 @@ namespace DesktopFences
                 try
                 {
                     await using var fs = new FileStream(Path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite, 4096, useAsync: true);
-                    return await JsonSerializer.DeserializeAsync<GlobalConfig>(fs, ReadOptions).ConfigureAwait(false) ?? new GlobalConfig();
+                    return await JsonSerializer.DeserializeAsync(fs, AppJsonReadContext.Default.GlobalConfig).ConfigureAwait(false) ?? new GlobalConfig();
                 }
                 catch (JsonException ex)
                 {
@@ -123,7 +117,7 @@ namespace DesktopFences
                 try
                 {
                     using var fs = new FileStream(Path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
-                    return JsonSerializer.Deserialize<GlobalConfig>(fs, ReadOptions) ?? new GlobalConfig();
+                    return JsonSerializer.Deserialize(fs, AppJsonReadContext.Default.GlobalConfig) ?? new GlobalConfig();
                 }
                 catch (JsonException ex)
                 {
@@ -167,7 +161,7 @@ namespace DesktopFences
             {
                 await using (var fs = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None, 4096, useAsync: true))
                 {
-                    await JsonSerializer.SerializeAsync(fs, config, WriteOptions).ConfigureAwait(false);
+                    await JsonSerializer.SerializeAsync(fs, config, AppJsonWriteContext.Default.GlobalConfig).ConfigureAwait(false);
                 }
                 File.Move(temp, Path, overwrite: true);
             }
@@ -188,7 +182,7 @@ namespace DesktopFences
             {
                 using (var fs = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
                 {
-                    JsonSerializer.Serialize(fs, config, WriteOptions);
+                    JsonSerializer.Serialize(fs, config, AppJsonWriteContext.Default.GlobalConfig);
                 }
                 File.Move(temp, Path, overwrite: true);
             }

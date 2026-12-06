@@ -1,8 +1,8 @@
 using System;
+using System.Buffers;
 using System.Collections.Frozen;
 using System.Collections.Generic;
 using System.IO;
-using System.Linq;
 
 namespace DesktopFences.Core.Services
 {
@@ -15,25 +15,37 @@ namespace DesktopFences.Core.Services
             "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9"
         }.ToFrozenSet(StringComparer.OrdinalIgnoreCase);
 
+        private static readonly SearchValues<char> InvalidFileNameChars =
+            SearchValues.Create([.. Path.GetInvalidFileNameChars(), '/', '\\']);
+
         public static string SanitizeFenceId(string? id)
         {
             if (string.IsNullOrWhiteSpace(id)) return Guid.NewGuid().ToString();
-            var invalidChars = Path.GetInvalidFileNameChars();
-            string cleaned = new string(id.Trim().Where(c => Array.IndexOf(invalidChars, c) < 0 && c != '/' && c != '\\').ToArray())
-                .TrimEnd('.', ' ');
 
-            if (string.IsNullOrWhiteSpace(cleaned) || cleaned is "." or "..")
+            ReadOnlySpan<char> trimmed = id.AsSpan().Trim();
+            Span<char> buffer = trimmed.Length <= 256 ? stackalloc char[trimmed.Length] : new char[trimmed.Length];
+            int count = 0;
+            foreach (char ch in trimmed)
+            {
+                if (!InvalidFileNameChars.Contains(ch))
+                    buffer[count++] = ch;
+            }
+
+            ReadOnlySpan<char> cleaned = buffer[..count].TrimEnd(['.', ' ']);
+            if (cleaned.IsEmpty || cleaned.Equals(".", StringComparison.Ordinal) || cleaned.Equals("..", StringComparison.Ordinal))
             {
                 return Guid.NewGuid().ToString();
             }
 
-            string baseName = cleaned.Split('.')[0];
-            if (ReservedDeviceNames.Contains(baseName))
+            int dotIndex = cleaned.IndexOf('.');
+            ReadOnlySpan<char> baseName = dotIndex >= 0 ? cleaned[..dotIndex] : cleaned;
+            foreach (string reserved in ReservedDeviceNames)
             {
-                return Guid.NewGuid().ToString();
+                if (baseName.Equals(reserved, StringComparison.OrdinalIgnoreCase))
+                    return Guid.NewGuid().ToString();
             }
 
-            return cleaned;
+            return new string(cleaned);
         }
 
         public static string GetStorageDirectory(string configFolder, string fenceId)

@@ -12,34 +12,51 @@ namespace DesktopFences
         private static readonly object _cacheLock = new();
         private static readonly object _sampleLock = new();
 
+        internal static Func<Color?>? SamplerOverride { get; set; }
+
         public static void InvalidateWallpaperCache()
         {
             lock (_cacheLock) { _cachedWallpaperColor = null; }
         }
 
-        public static Color GetDominantWallpaperColor()
+        public static bool TryGetCachedWallpaperColor(out Color color)
         {
             lock (_cacheLock)
             {
                 if (_cachedWallpaperColor.HasValue && (DateTime.UtcNow - _cacheTimestamp).TotalSeconds < _cacheTtlSeconds)
-                    return _cachedWallpaperColor.Value;
+                {
+                    color = _cachedWallpaperColor.Value;
+                    return true;
+                }
             }
+            color = default;
+            return false;
+        }
+
+        public static Color GetDominantWallpaperColor()
+        {
+            if (TryGetCachedWallpaperColor(out Color cached))
+                return cached;
 
             lock (_sampleLock)
             {
-                lock (_cacheLock)
-                {
-                    if (_cachedWallpaperColor.HasValue && (DateTime.UtcNow - _cacheTimestamp).TotalSeconds < _cacheTtlSeconds)
-                        return _cachedWallpaperColor.Value;
-                }
+                if (TryGetCachedWallpaperColor(out cached))
+                    return cached;
 
                 Color? sampled = null;
-                var sample = Core.Theming.WallpaperSampler.CaptureSingle(allowScreenCapture: true);
-                if (sample is not null)
+                if (SamplerOverride is { } customSampler)
                 {
-                    var palette = Core.Theming.PaletteExtractor.Extract(sample.Bgra, sample.Width, sample.Height);
-                    sampled = Core.Theming.PaletteExtractor.SelectSeed(palette)
-                              ?? Core.Theming.WallpaperSampler.AverageColorFromSample(sample);
+                    sampled = customSampler();
+                }
+                else
+                {
+                    var sample = Core.Theming.WallpaperSampler.CaptureSingle(allowScreenCapture: true);
+                    if (sample is not null)
+                    {
+                        var palette = Core.Theming.PaletteExtractor.Extract(sample.Bgra, sample.Width, sample.Height);
+                        sampled = Core.Theming.PaletteExtractor.SelectSeed(palette)
+                                  ?? Core.Theming.WallpaperSampler.AverageColorFromSample(sample);
+                    }
                 }
 
                 Color result = sampled ?? FallbackColor;

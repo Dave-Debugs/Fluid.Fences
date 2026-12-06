@@ -14,6 +14,7 @@ using Color = System.Windows.Media.Color;
 
 namespace DesktopFences.Tests;
 
+[Collection("ConfigIsolated")]
 public class ThemingAndSecurityTests
 {
     [Theory]
@@ -129,6 +130,7 @@ public class ThemingAndSecurityTests
     {
         ThemeCatalog.Reload();
         string tempJson = Path.Combine(Path.GetTempPath(), $"traversal_{Guid.NewGuid():N}.json");
+        ThemeDefinition? imported = null;
         try
         {
             await File.WriteAllTextAsync(tempJson, """
@@ -146,7 +148,7 @@ public class ThemingAndSecurityTests
                 }
                 """);
 
-            var imported = await ThemeCatalog.ImportAsync(tempJson);
+            imported = await ThemeCatalog.ImportAsync(tempJson);
             imported.Should().NotBeNull();
             imported!.Id.Should().NotContain("..");
             imported.Id.Should().NotContain("\\");
@@ -154,11 +156,10 @@ public class ThemingAndSecurityTests
 
             string expectedPath = Path.Combine(ThemeCatalog.UserThemeFolder, $"{imported.Id}.json");
             File.Exists(expectedPath).Should().BeTrue();
-
-            ThemeCatalog.Delete(imported.Id).Should().BeTrue();
         }
         finally
         {
+            if (imported is not null) ThemeCatalog.Delete(imported.Id);
             if (File.Exists(tempJson)) File.Delete(tempJson);
         }
     }
@@ -172,7 +173,7 @@ public class ThemingAndSecurityTests
             using (var fs = new FileStream(tempZip, FileMode.Create, FileAccess.Write))
             using (var archive = new ZipArchive(fs, ZipArchiveMode.Create))
             {
-                var entry = archive.CreateEntry("theme.json", CompressionLevel.Fastest);
+                var entry = archive.CreateEntry("media/loop.mp4", CompressionLevel.SmallestSize);
                 using var stream = entry.Open();
                 byte[] chunk = new byte[1024 * 1024];
                 for (int i = 0; i < 26; i++)
@@ -183,6 +184,39 @@ public class ThemingAndSecurityTests
 
             var result = await ThemeCatalog.ImportAsync(tempZip);
             result.Should().BeNull();
+            ThemeCatalog.LastImportProblem.Should().NotBeNullOrWhiteSpace();
+            ThemeCatalog.LastImportProblem!.Should().Contain("compressed");
+        }
+        finally
+        {
+            if (File.Exists(tempZip)) File.Delete(tempZip);
+        }
+    }
+
+    [Fact]
+    public async Task ThemeCatalog_ImportZipExceedingTotalUncompressedBudget_RejectsArchive()
+    {
+        string tempZip = Path.Combine(Path.GetTempPath(), $"zipbudget_{Guid.NewGuid():N}.fftheme");
+        try
+        {
+            using (var fs = new FileStream(tempZip, FileMode.Create, FileAccess.Write))
+            using (var archive = new ZipArchive(fs, ZipArchiveMode.Create))
+            {
+                byte[] chunk = new byte[1024 * 1024];
+                for (int e = 0; e < 2; e++)
+                {
+                    var entry = archive.CreateEntry($"media/part_{e}.mp4", CompressionLevel.NoCompression);
+                    using var stream = entry.Open();
+                    for (int i = 0; i < 33; i++)
+                    {
+                        await stream.WriteAsync(chunk);
+                    }
+                }
+            }
+
+            var result = await ThemeCatalog.ImportAsync(tempZip);
+            result.Should().BeNull();
+            ThemeCatalog.LastImportProblem.Should().Contain("64 MB");
         }
         finally
         {
@@ -205,16 +239,25 @@ public class ThemingAndSecurityTests
     public async Task ConfigStore_ConcurrentUpdates_AreSerializedSafely()
     {
         var original = await ConfigStore.ReadAsync();
+        await ConfigStore.UpdateAsync(c =>
+        {
+            c.ShowTaskbarIcon = false;
+            c.ThemeId = "obsidian-prism";
+        });
         try
         {
             var tasks = Enumerable.Range(0, 8)
                 .Select(i => ConfigStore.UpdateAsync(c => c.PauseMediaOnRollup = (i % 2 == 0)))
                 .ToArray();
 
-            await Task.WhenAll(tasks);
+            bool[] outcomes = await Task.WhenAll(tasks);
+            outcomes.Should().AllSatisfy(ok => ok.Should().BeTrue());
 
             var current = await ConfigStore.ReadAsync();
             current.Should().NotBeNull();
+            current.ShowTaskbarIcon.Should().BeFalse();
+            current.ThemeId.Should().Be("obsidian-prism");
+            File.Exists(ConfigStore.Path).Should().BeTrue();
         }
         finally
         {
@@ -276,6 +319,7 @@ public class ThemingAndSecurityTests
         ThemeCatalog.Reload();
         string builtinId = ThemeCatalog.Default.Id;
         string tempJson = Path.Combine(Path.GetTempPath(), $"shadow_{Guid.NewGuid():N}.json");
+        ThemeDefinition? imported = null;
         try
         {
             await File.WriteAllTextAsync(tempJson, $$"""
@@ -293,16 +337,18 @@ public class ThemingAndSecurityTests
                 }
                 """);
 
-            var imported = await ThemeCatalog.ImportAsync(tempJson);
+            imported = await ThemeCatalog.ImportAsync(tempJson);
             imported.Should().NotBeNull();
             imported!.Id.Should().NotBeEquivalentTo(builtinId);
 
             ThemeCatalog.Get(builtinId).IsBuiltIn.Should().BeTrue();
             ThemeCatalog.Delete(builtinId).Should().BeFalse();
             ThemeCatalog.Delete(imported.Id).Should().BeTrue();
+            imported = null;
         }
         finally
         {
+            if (imported is not null) ThemeCatalog.Delete(imported.Id);
             if (File.Exists(tempJson)) File.Delete(tempJson);
         }
     }
@@ -313,13 +359,128 @@ public class ThemingAndSecurityTests
         string tempJson = Path.Combine(Path.GetTempPath(), $"huge_{Guid.NewGuid():N}.json");
         try
         {
-            await File.WriteAllTextAsync(tempJson, new string(' ', (1024 * 1024) + 64));
+            string padding = new string('a', (1024 * 1024) + 128);
+            await File.WriteAllTextAsync(tempJson, $$"""
+                {
+                  "id": "oversized-valid-json",
+                  "name": "Oversized",
+                  "description": "{{padding}}"
+                }
+                """);
             var result = await ThemeCatalog.ImportAsync(tempJson);
             result.Should().BeNull();
+            ThemeCatalog.LastImportProblem.Should().NotBeNull();
+            ThemeCatalog.LastImportProblem!.Should().Contain("1024 KB");
         }
         finally
         {
             if (File.Exists(tempJson)) File.Delete(tempJson);
         }
+    }
+
+    [Fact]
+    public async Task ThemeCatalog_ImportZip_RejectsZipSlipEntry()
+    {
+        string tempZip = Path.Combine(Path.GetTempPath(), $"zipslip_{Guid.NewGuid():N}.fftheme");
+        try
+        {
+            using (var fs = new FileStream(tempZip, FileMode.Create, FileAccess.Write))
+            using (var archive = new ZipArchive(fs, ZipArchiveMode.Create))
+            {
+                var entry = archive.CreateEntry("../../evil.json");
+                using var writer = new StreamWriter(entry.Open());
+                await writer.WriteAsync("""{"name":"Evil"}""");
+            }
+
+            var result = await ThemeCatalog.ImportAsync(tempZip);
+            result.Should().BeNull();
+            ThemeCatalog.LastImportProblem.Should().Contain("outside");
+        }
+        finally
+        {
+            if (File.Exists(tempZip)) File.Delete(tempZip);
+        }
+    }
+
+    [Fact]
+    public async Task ThemeCatalog_ImportZip_RejectsExcessiveEntryCount()
+    {
+        string tempZip = Path.Combine(Path.GetTempPath(), $"manyentries_{Guid.NewGuid():N}.fftheme");
+        try
+        {
+            using (var fs = new FileStream(tempZip, FileMode.Create, FileAccess.Write))
+            using (var archive = new ZipArchive(fs, ZipArchiveMode.Create))
+            {
+                for (int i = 0; i < 65; i++)
+                {
+                    var entry = archive.CreateEntry($"f_{i}.txt");
+                    using var writer = new StreamWriter(entry.Open());
+                    await writer.WriteAsync("x");
+                }
+            }
+
+            var result = await ThemeCatalog.ImportAsync(tempZip);
+            result.Should().BeNull();
+            ThemeCatalog.LastImportProblem.Should().Contain("64");
+        }
+        finally
+        {
+            if (File.Exists(tempZip)) File.Delete(tempZip);
+        }
+    }
+
+    [Fact]
+    public async Task ThemeCatalog_ImportZip_IgnoresDisallowedMediaExtensions()
+    {
+        string tempZip = Path.Combine(Path.GetTempPath(), $"mediafilter_{Guid.NewGuid():N}.fftheme");
+        ThemeDefinition? imported = null;
+        try
+        {
+            using (var fs = new FileStream(tempZip, FileMode.Create, FileAccess.Write))
+            using (var archive = new ZipArchive(fs, ZipArchiveMode.Create))
+            {
+                var jsonEntry = archive.CreateEntry("theme.json");
+                using (var writer = new StreamWriter(jsonEntry.Open()))
+                {
+                    await writer.WriteAsync("""{"name":"SafeTheme","loopFile":"evil.exe"}""");
+                }
+
+                var badMedia = archive.CreateEntry("media/evil.exe");
+                using var stream = badMedia.Open();
+                await stream.WriteAsync(new byte[] { 0x4D, 0x5A, 0x90, 0x00 });
+            }
+
+            imported = await ThemeCatalog.ImportAsync(tempZip);
+            imported.Should().NotBeNull();
+            imported!.LoopFile.Should().BeNull();
+        }
+        finally
+        {
+            if (imported is not null) ThemeCatalog.Delete(imported.Id);
+            if (File.Exists(tempZip)) File.Delete(tempZip);
+        }
+    }
+
+    [Fact]
+    public async Task ConfigStore_NullOrThrowingMutatorAndCorruptRecovery_HandleErrorsSafely()
+    {
+        await Assert.ThrowsAsync<ArgumentNullException>(() => ConfigStore.UpdateAsync(null!));
+
+        await ConfigStore.UpdateAsync(c => c.EnableGhostMode = true);
+        bool failed = await ConfigStore.UpdateAsync(_ => throw new InvalidOperationException("simulated"));
+        failed.Should().BeFalse();
+        (await ConfigStore.ReadAsync()).EnableGhostMode.Should().BeTrue();
+
+        string configDir = Path.GetDirectoryName(ConfigStore.Path)!;
+        await File.WriteAllTextAsync(ConfigStore.Path, "{ not valid json");
+        var recovered = await ConfigStore.ReadAsync();
+        recovered.Should().NotBeNull();
+        Directory.GetFiles(configDir, "*.corrupt_*.bak").Should().NotBeEmpty();
+
+        foreach (string bak in Directory.GetFiles(configDir, "*.corrupt_*.bak"))
+        {
+            try { File.Delete(bak); } catch { }
+        }
+        await ConfigStore.UpdateAsync(c => c.EnableGhostMode = false);
     }
 }

@@ -61,9 +61,11 @@ namespace DesktopFences.Core.Services
         public static bool IsDangerousExtension(string? pathOrExt)
         {
             if (string.IsNullOrWhiteSpace(pathOrExt)) return false;
-            string ext = pathOrExt.StartsWith('.') && pathOrExt.IndexOfAny(['\\', '/']) < 0
-                ? pathOrExt
-                : Path.GetExtension(pathOrExt);
+            string normalized = pathOrExt.Trim().Trim('"').TrimEnd('.', ' ');
+            if (normalized.Length == 0) return false;
+            string ext = normalized.StartsWith('.') && normalized.IndexOfAny(['\\', '/']) < 0
+                ? normalized
+                : Path.GetExtension(normalized);
             return !string.IsNullOrEmpty(ext) && DangerousExtensions.Contains(ext);
         }
 
@@ -119,12 +121,14 @@ namespace DesktopFences.Core.Services
             {
                 if (offset + 4 > data.Length) return new ShellLinkInfo("", "", "", "");
                 uint linkInfoSize = BitConverter.ToUInt32(data, offset);
-                if (linkInfoSize >= 28 && offset + linkInfoSize <= data.Length)
+                if (linkInfoSize < 4 || linkInfoSize > (uint)(data.Length - offset))
+                    return new ShellLinkInfo("", "", "", "");
+
+                if (linkInfoSize >= 28)
                 {
                     targetPath = ParseLinkInfo(data, offset, (int)linkInfoSize);
                 }
                 offset += (int)linkInfoSize;
-                if (offset > data.Length) return new ShellLinkInfo("", "", "", "");
             }
 
             if ((flags & HasName) != 0)
@@ -198,11 +202,11 @@ namespace DesktopFences.Core.Services
             }
 
             if ((infoFlags & CommonNetworkRelativeLinkAndPathSuffix) != 0 &&
-                networkRelLinkOffset > 0 && networkRelLinkOffset + 20 <= (uint)size)
+                size >= 20 && networkRelLinkOffset > 0 && networkRelLinkOffset <= (uint)(size - 20))
             {
                 int netStart = start + (int)networkRelLinkOffset;
                 uint netSize = BitConverter.ToUInt32(data, netStart);
-                if (netSize >= 20 && netStart + netSize <= start + size)
+                if (netSize >= 20 && netSize <= (uint)(size - (int)networkRelLinkOffset))
                 {
                     uint netNameOffset = BitConverter.ToUInt32(data, netStart + 8);
                     string netName = netNameOffset > 0 && netNameOffset < netSize
@@ -286,20 +290,34 @@ namespace DesktopFences.Core.Services
                 if (info.Length > 256 * 1024)
                     return new InternetShortcutInfo("", "", 0);
 
+                bool inInternetShortcut = false;
                 foreach (string rawLine in File.ReadLines(urlFilePath))
                 {
                     string line = rawLine.Trim();
+                    if (line.Length == 0 || line[0] == ';' || line[0] == '#') continue;
+
+                    if (line.StartsWith('[') && line.EndsWith(']'))
+                    {
+                        inInternetShortcut = line.Equals("[InternetShortcut]", StringComparison.OrdinalIgnoreCase);
+                        continue;
+                    }
+
+                    if (!inInternetShortcut) continue;
+
                     if (line.StartsWith("URL=", StringComparison.OrdinalIgnoreCase))
                     {
-                        url = line[4..].Trim();
+                        if (string.IsNullOrEmpty(url))
+                            url = line[4..].Trim();
                     }
                     else if (line.StartsWith("IconFile=", StringComparison.OrdinalIgnoreCase))
                     {
-                        iconFile = line[9..].Trim().Trim('"');
+                        if (string.IsNullOrEmpty(iconFile))
+                            iconFile = line[9..].Trim().Trim('"');
                     }
                     else if (line.StartsWith("IconIndex=", StringComparison.OrdinalIgnoreCase))
                     {
-                        _ = int.TryParse(line[10..].Trim(), out iconIndex);
+                        if (iconIndex == 0)
+                            _ = int.TryParse(line[10..].Trim(), out iconIndex);
                     }
                 }
             }

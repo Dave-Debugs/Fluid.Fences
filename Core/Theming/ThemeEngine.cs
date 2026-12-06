@@ -261,7 +261,7 @@ namespace DesktopFences.Core.Theming
             int durationMs = GetTransitionMs(target);
             var targetColors = target.Colors ?? fallback.Colors;
 
-            var lerps = new List<(TokenPair Pair, Color From, Color To)>(32);
+            var lerps = new List<(TokenPair Pair, SolidColorBrush Brush, Color From, Color To)>(32);
             foreach (var (get, keys) in ColorMap)
             {
                 string? raw = get(targetColors) ?? get(fallback.Colors);
@@ -271,7 +271,7 @@ namespace DesktopFences.Core.Theming
                 foreach (TokenPair pair in keys)
                 {
                     if (res[pair.ColorKey] is Color from && from != to)
-                        lerps.Add((pair, from, to));
+                        lerps.Add((pair, new SolidColorBrush(from), from, to));
                 }
             }
 
@@ -281,6 +281,9 @@ namespace DesktopFences.Core.Theming
                 Commit(target);
                 return;
             }
+
+            foreach (var (pair, brush, _, _) in lerps)
+                res[pair.BrushKey] = brush;
 
             Current = target;
             WriteNonColorTokens(
@@ -303,8 +306,12 @@ namespace DesktopFences.Core.Theming
                 double t = Math.Min(1.0, clock.Elapsed.TotalMilliseconds / durationMs);
                 double eased = EaseOutCubic(t);
 
-                foreach (var (pair, from, to) in lerps)
-                    SetColorAndBrush(res, pair, LerpColor(from, to, eased));
+                foreach (var (pair, brush, from, to) in lerps)
+                {
+                    Color c = LerpColor(from, to, eased);
+                    res[pair.ColorKey] = c;
+                    brush.Color = c;
+                }
 
                 if (t >= 1.0)
                 {

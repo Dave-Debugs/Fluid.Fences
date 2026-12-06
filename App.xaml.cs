@@ -23,7 +23,7 @@ namespace DesktopFences
         Failed
     }
 
-    public partial class App : Application
+    public sealed partial class App : Application
     {
         private const int HOTKEY_ID = 9000;
         private const uint MOD_CONTROL = 0x0002;
@@ -34,11 +34,10 @@ namespace DesktopFences
 
         private NotifyIcon? _trayIcon;
         private bool _isZenModeActive;
+        private bool _isSyncingDesktopFences;
         private CancellationTokenSource? _displayChangeCts;
 
         public static bool PauseMediaOnRollup { get; set; } = true;
-
-        private static readonly JsonSerializerOptions _jsonOptions = new() { WriteIndented = true };
 
         public static string ConfigFolder { get; } =
             Environment.GetEnvironmentVariable("FLUIDFENCES_CONFIG_DIR") is { Length: > 0 } customDir
@@ -61,6 +60,7 @@ namespace DesktopFences
         private static EventWaitHandle? _settingsSignal;
         private static EventWaitHandle? _exitSignal;
         private static ManualResetEventSlim? _listenerStopEvent;
+        private static Thread? _listenerThread;
         private static readonly SemaphoreSlim _snapshotGate = new(1, 1);
 
         private const string SettingsArgument = "--settings";
@@ -128,7 +128,12 @@ namespace DesktopFences
                         }
                         foreach (string dir in Directory.GetDirectories(source))
                         {
-                            try { MoveDirectory(dir, Path.Combine(target, Path.GetFileName(dir))); } catch (Exception ex) { LogError("MoveDirectory Dir", ex); }
+                            try
+                            {
+                                if ((File.GetAttributes(dir) & FileAttributes.ReparsePoint) != 0) continue;
+                                MoveDirectory(dir, Path.Combine(target, Path.GetFileName(dir)));
+                            }
+                            catch (Exception ex) { LogError("MoveDirectory Dir", ex); }
                         }
                     }
                     MoveDirectory(oldFolder, ConfigFolder);
@@ -166,6 +171,7 @@ namespace DesktopFences
             }
 
             SystemEvents.DisplaySettingsChanged += SystemEvents_DisplaySettingsChanged;
+            Core.Services.DesktopShellPinService.StartMonitoring(SyncFencesToDesktop);
 
             _ = RestoreSavedFencesAsync();
 
@@ -249,7 +255,7 @@ namespace DesktopFences
                     _listenerStopEvent.WaitHandle
                 };
 
-                var listener = new Thread(() =>
+                _listenerThread = new Thread(() =>
                 {
                     while (true)
                     {
@@ -262,7 +268,7 @@ namespace DesktopFences
                             }
                             else if (index == 1)
                             {
-                                Dispatcher.BeginInvoke(new Action(OpenSettings));
+                                Dispatcher.BeginInvoke(new Action(() => OpenSettings()));
                             }
                             else if (index == 2)
                             {
@@ -282,7 +288,7 @@ namespace DesktopFences
                     IsBackground = true,
                     Name = "FluidFences.SignalListener"
                 };
-                listener.Start();
+                _listenerThread.Start();
             }
             catch (Exception ex) { LogError("StartSurfaceListener", ex); }
         }
@@ -410,10 +416,9 @@ namespace DesktopFences
                 DesktopFences.MainWindow.InvalidateScreenCache();
                 ThemeUtility.InvalidateWallpaperCache();
 
-                _displayChangeCts?.Cancel();
-                _displayChangeCts?.Dispose();
                 var cts = new CancellationTokenSource();
-                _displayChangeCts = cts;
+                var previous = Interlocked.Exchange(ref _displayChangeCts, cts);
+                try { previous?.Cancel(); previous?.Dispose(); } catch { }
 
                 await Task.Delay(1000, cts.Token);
                 if (cts.IsCancellationRequested) return;
@@ -459,6 +464,46 @@ namespace DesktopFences
             }
         }
 
+        private void SyncFencesToDesktop(IntPtr desktopHost)
+        {
+            if (_isSyncingDesktopFences || _isZenModeActive || desktopHost == IntPtr.Zero) return;
+            try
+            {
+                _isSyncingDesktopFences = true;
+                List<MainWindow> fences = [];
+                HashSet<IntPtr> fenceHwnds = [];
+                foreach (Window window in Current.Windows)
+                {
+                    if (window is MainWindow fence &&
+                        !fence.IsPendingDeletion &&
+                        fence.IsLoaded &&
+                        fence.Visibility == Visibility.Visible &&
+                        fence.CachedHwnd != IntPtr.Zero)
+                    {
+                        fences.Add(fence);
+                        fenceHwnds.Add(fence.CachedHwnd);
+                    }
+                }
+
+                foreach (MainWindow fence in fences)
+                {
+                    if (fence.WindowState == WindowState.Minimized)
+                    {
+                        fence.WindowState = WindowState.Normal;
+                    }
+                    Core.Services.DesktopShellPinService.EnsureAboveDesktopHost(fence.CachedHwnd, desktopHost, fenceHwnds);
+                }
+            }
+            catch (Exception ex)
+            {
+                LogError("SyncFencesToDesktop", ex);
+            }
+            finally
+            {
+                _isSyncingDesktopFences = false;
+            }
+        }
+
         public static async Task<SnapshotResult> SaveCurrentLayoutAsync()
         {
             await _snapshotGate.WaitAsync();
@@ -491,7 +536,7 @@ namespace DesktopFences
 
                 Directory.CreateDirectory(ConfigFolder);
                 tempPath = $"{snapshotPath}.{Guid.NewGuid():N}.tmp";
-                await File.WriteAllTextAsync(tempPath, JsonSerializer.Serialize(snapshots, _jsonOptions));
+                await File.WriteAllTextAsync(tempPath, JsonSerializer.Serialize(snapshots, Core.AppJsonWriteContext.Default.ListSnapshotData));
                 File.Move(tempPath, snapshotPath, overwrite: true);
                 tempPath = null;
                 return SnapshotResult.Succeeded;
@@ -517,7 +562,7 @@ namespace DesktopFences
                 if (!File.Exists(snapshotPath)) return SnapshotResult.NotFound;
 
                 string json = await File.ReadAllTextAsync(snapshotPath);
-                var snapshots = JsonSerializer.Deserialize<List<SnapshotData>>(json);
+                var snapshots = JsonSerializer.Deserialize(json, Core.AppJsonReadContext.Default.ListSnapshotData);
 
                 if (snapshots is null || snapshots.Count == 0) return SnapshotResult.NotFound;
 
@@ -641,7 +686,7 @@ namespace DesktopFences
             }
         }
 
-        private void OpenSettings()
+        internal static void OpenSettings(MainWindow? callingFence = null, string? targetTab = null)
         {
             var existing = Current.Windows.OfType<SettingsWindow>().FirstOrDefault();
             if (existing is not null)
@@ -650,7 +695,10 @@ namespace DesktopFences
                 if (existing.WindowState == WindowState.Minimized)
                     existing.WindowState = WindowState.Normal;
 
-                existing.SwitchToTab("ThemeEditorGrid");
+                existing.RefreshFences(callingFence);
+                if (!string.IsNullOrWhiteSpace(targetTab))
+                    existing.SwitchToTab(targetTab);
+
                 existing.Activate();
                 existing.Topmost = true;
                 existing.Topmost = false;
@@ -658,8 +706,9 @@ namespace DesktopFences
                 return;
             }
 
-            SettingsWindow settings = new(null);
-            settings.SwitchToTab("ThemeEditorGrid");
+            SettingsWindow settings = new(callingFence);
+            if (!string.IsNullOrWhiteSpace(targetTab))
+                settings.SwitchToTab(targetTab);
             settings.Show();
             settings.Activate();
         }
@@ -689,11 +738,11 @@ namespace DesktopFences
 
         protected override void OnExit(ExitEventArgs e)
         {
+            Core.Services.DesktopShellPinService.StopMonitoring();
             ComponentDispatcher.ThreadPreprocessMessage -= ComponentDispatcher_ThreadPreprocessMessage;
             SystemEvents.DisplaySettingsChanged -= SystemEvents_DisplaySettingsChanged;
-            _displayChangeCts?.Cancel();
-            _displayChangeCts?.Dispose();
-            _displayChangeCts = null;
+            var oldCts = Interlocked.Exchange(ref _displayChangeCts, null);
+            try { oldCts?.Cancel(); oldCts?.Dispose(); } catch { }
 
             NativeMethods.UnregisterHotKey(IntPtr.Zero, HOTKEY_ID);
             DisposeTrayIcon();
@@ -701,6 +750,8 @@ namespace DesktopFences
             try
             {
                 _listenerStopEvent?.Set();
+                _listenerThread?.Join(500);
+                _listenerThread = null;
                 _surfaceSignal?.Dispose();
                 _settingsSignal?.Dispose();
                 _exitSignal?.Dispose();

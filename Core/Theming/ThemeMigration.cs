@@ -7,12 +7,6 @@ namespace DesktopFences.Core.Theming
 {
     public static class ThemeMigration
     {
-        private static readonly JsonSerializerOptions ReadOptions = new()
-        {
-            PropertyNameCaseInsensitive = true,
-            AllowTrailingCommas = true
-        };
-
         public static string ResolveThemeId(GlobalConfig? config)
         {
             try
@@ -179,7 +173,7 @@ namespace DesktopFences.Core.Theming
                 }
 
                 using var fs = new FileStream(configPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
-                var parsed = JsonSerializer.Deserialize<GlobalConfig>(fs, ReadOptions);
+                var parsed = JsonSerializer.Deserialize(fs, AppJsonReadContext.Default.GlobalConfig);
 
                 if (parsed is null)
                     ThemeLog.Warn("ReadConfig", "Deserializer returned null for a non-empty config file.");

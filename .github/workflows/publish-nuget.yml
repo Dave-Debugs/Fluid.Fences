@@ -26,36 +26,44 @@ jobs:
       - name: Run Tests
         run: dotnet test tests/DesktopFences.Tests/DesktopFences.Tests.csproj -c Release
 
+      - name: Build and Pack
+        shell: pwsh
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          [xml]$csproj = Get-Content "DesktopFences.csproj"
+          $projectVersion = ($csproj.Project.PropertyGroup.Version | Select-Object -First 1).Trim()
+          $rawTag = $env:RELEASE_TAG
+          $version = if ($rawTag) { $rawTag.TrimStart('v', 'V') } else { $projectVersion }
+          if ($rawTag -and $version -ne $projectVersion) {
+            throw "Release tag version '$version' does not match DesktopFences.csproj Version '$projectVersion'."
+          }
+          dotnet pack DesktopFences.csproj -c Release -o ./artifacts -p:Version=$version
+
       - name: NuGet Login (Trusted Publishing OIDC)
         id: login
         uses: NuGet/login@v1
         with:
           user: 'DaveDebugs'
 
-      - name: Build and Pack
-        shell: pwsh
-        env:
-          RELEASE_TAG: ${{ github.event.release.tag_name }}
-        run: |
-          $rawTag = $env:RELEASE_TAG
-          $version = if ($rawTag) { $rawTag.TrimStart('v') } else { '2.4.0' }
-          dotnet build DesktopFences.csproj -c Release -p:PackageVersion=$version
-
       - name: Publish to NuGet.org
         shell: pwsh
         env:
           NUGET_KEY: ${{ steps.login.outputs.NUGET_API_KEY }}
         run: |
-          Get-ChildItem "bin\Release\*.nupkg" | ForEach-Object {
-            dotnet nuget push $_.FullName --source https://api.nuget.org/v3/index.json --api-key $env:NUGET_KEY --skip-duplicate
+          $packages = @(Get-ChildItem "./artifacts/*.nupkg")
+          if ($packages.Count -ne 1) {
+            throw "Expected exactly 1 package in ./artifacts, found $($packages.Count)."
           }
+          dotnet nuget push $packages[0].FullName --source https://api.nuget.org/v3/index.json --api-key $env:NUGET_KEY --skip-duplicate
 
       - name: Publish to GitHub Packages
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          dotnet nuget add source --username Dave-Debugs --password $env:GH_TOKEN --store-password-in-clear-text --name github "https://nuget.pkg.github.com/Dave-Debugs/index.json"
-          Get-ChildItem "bin\Release\*.nupkg" | ForEach-Object {
-            dotnet nuget push $_.FullName --source "github" --api-key $env:GH_TOKEN --skip-duplicate
+          $packages = @(Get-ChildItem "./artifacts/*.nupkg")
+          if ($packages.Count -ne 1) {
+            throw "Expected exactly 1 package in ./artifacts, found $($packages.Count)."
           }
+          dotnet nuget push $packages[0].FullName --source "https://nuget.pkg.github.com/${{ github.repository_owner }}/index.json" --api-key $env:GH_TOKEN --skip-duplicate

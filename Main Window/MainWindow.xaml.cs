@@ -86,7 +86,6 @@ namespace DesktopFences
         private readonly List<DispatcherTimer> _tabDragTimers = [];
         private readonly DispatcherTimer _rollUpDebounceTimer = new();
         private readonly DispatcherTimer _searchDebounceTimer = new();
-        private static readonly JsonSerializerOptions _jsonOptions = new() { WriteIndented = true };
         private readonly List<string> _currentFiles = [];
         private readonly List<StackPanel> _selectedItems = [];
         private CancellationTokenSource? _iconLoadCts;
@@ -139,9 +138,9 @@ namespace DesktopFences
         private bool _isTemporarilyRevealed;
         private string _saveSortMethod = "None";
         private bool _isContextMenuOpen;
-        private bool _isDeleted;
+        private volatile bool _isDeleted;
         private bool _loadFailed;
-        private bool _isClosing;
+        private volatile bool _isClosing;
         private string? _pendingPortalPath;
         private bool _resourcesReleased;
         private HwndSourceHook? _wndProcHook;
@@ -160,15 +159,16 @@ namespace DesktopFences
         private string _colorSource = FenceColorSource.Theme;
 
         private bool _globalGhostMode;
+        private bool _restoreFilesOnDelete = true;
         private int _ghostModeOverride;
         private Core.ThemeSettings _currentTheme = new();
 
         private System.Windows.Point _selectionStartPoint;
         private bool _isDraggingSelectionBox;
         private bool _isManualDragging;
-        private System.Windows.Point _manualDragStartMouse;
-        private double _manualDragStartLeft;
-        private double _manualDragStartTop;
+        private System.Windows.Point _manualDragLastMouse;
+        private double _manualDragUnSnappedLeft;
+        private double _manualDragUnSnappedTop;
         private bool _wasRolledUpBeforeDrag;
 
         public string FenceTitle
@@ -194,8 +194,33 @@ namespace DesktopFences
         }
         public int GhostModeOverride { get => _ghostModeOverride; set => _ghostModeOverride = value; }
 
+        private static readonly int TaskbarCreatedMessage = unchecked((int)NativeMethods.RegisterWindowMessage("TaskbarCreated"));
+
+        public IntPtr CachedHwnd => _cachedHwnd;
         public string GetFenceId() { return FenceId; }
         public bool GetIsRolledUp() { return _isRolledUp; }
+
+        public void PinToDesktop()
+        {
+            if (_cachedHwnd != IntPtr.Zero)
+            {
+                Core.Services.DesktopShellPinService.PinWindow(_cachedHwnd);
+            }
+        }
+
+        public void SetShowInTaskbar(bool showInTaskbar)
+        {
+            this.ShowInTaskbar = showInTaskbar;
+            if (_cachedHwnd != IntPtr.Zero)
+            {
+                if (!showInTaskbar)
+                {
+                    IntPtr exStyle = NativeMethods.GetWindowLongPtr(_cachedHwnd, NativeMethods.GWL_EXSTYLE);
+                    NativeMethods.SetWindowLongPtr(_cachedHwnd, NativeMethods.GWL_EXSTYLE, new IntPtr(exStyle.ToInt64() | NativeMethods.WS_EX_TOOLWINDOW));
+                }
+                PinToDesktop();
+            }
+        }
 
         public static readonly DependencyProperty GlassOpacityProperty =
             DependencyProperty.Register("GlassOpacity", typeof(double), typeof(MainWindow),
@@ -251,6 +276,7 @@ namespace DesktopFences
         }
         public void DashboardSaveAndRefresh() { ApplySorting(); SaveFenceState(); AnimateGhostMode(false); }
         public void UpdateGlobalGhostMode(bool isEnabled) { _globalGhostMode = isEnabled; AnimateGhostMode(false); }
+        public void UpdateRestoreFilesOnDelete(bool isEnabled) { _restoreFilesOnDelete = isEnabled; }
 
         public void UpdateSearchVisibility()
         {
@@ -264,7 +290,29 @@ namespace DesktopFences
             _isDeleted = true;
             IsPendingDeletion = true;
             ProcessVaultOnDeletion();
-            try { if (File.Exists(_saveFilePath)) File.Delete(_saveFilePath); } catch (Exception ex) { LogError("DashboardDelete", ex); }
+            try
+            {
+                if (_saveGate.Wait(2000))
+                {
+                    try
+                    {
+                        if (File.Exists(_saveFilePath)) File.Delete(_saveFilePath);
+                    }
+                    finally
+                    {
+                        _saveGate.Release();
+                    }
+                }
+                else if (File.Exists(_saveFilePath))
+                {
+                    File.Delete(_saveFilePath);
+                }
+            }
+            catch (ObjectDisposedException)
+            {
+                try { if (File.Exists(_saveFilePath)) File.Delete(_saveFilePath); } catch (Exception ex) { LogError("DashboardDelete", ex); }
+            }
+            catch (Exception ex) { LogError("DashboardDelete", ex); }
             this.Close();
         }
 
@@ -290,6 +338,39 @@ namespace DesktopFences
 
             DetermineDockState(); UpdateDockOrientation();
             SaveFenceState();
+        }
+
+        private bool IsBoundsOnAnyScreen(double width, double height)
+        {
+            try
+            {
+                if (PresentationSource.FromVisual(this) is not null)
+                {
+                    Point topLeft = PointToScreen(new Point(0, 0));
+                    Point bottomRight = PointToScreen(new Point(width, height));
+                    var physRect = new System.Drawing.Rectangle(
+                        (int)Math.Round(topLeft.X),
+                        (int)Math.Round(topLeft.Y),
+                        Math.Max(1, (int)Math.Round(bottomRight.X - topLeft.X)),
+                        Math.Max(1, (int)Math.Round(bottomRight.Y - topLeft.Y)));
+
+                    foreach (var screen in System.Windows.Forms.Screen.AllScreens)
+                    {
+                        if (screen.Bounds.IntersectsWith(physRect))
+                            return true;
+                    }
+                    return false;
+                }
+            }
+            catch { }
+
+            Rect virtualScreen = new(
+                SystemParameters.VirtualScreenLeft,
+                SystemParameters.VirtualScreenTop,
+                SystemParameters.VirtualScreenWidth,
+                SystemParameters.VirtualScreenHeight);
+            Rect fenceBounds = new(this.Left, this.Top, width, height);
+            return virtualScreen.IntersectsWith(fenceBounds);
         }
 
         private Rect GetCurrentScreenWorkingAreaLogical()
@@ -373,15 +454,7 @@ namespace DesktopFences
             if (_isPortal) return;
             try
             {
-                bool restoreFiles = true;
-
-                try
-                {
-                    GlobalConfig config = ConfigStore.Read();
-                    restoreFiles = config.RestoreFilesOnDelete;
-                    App.PauseMediaOnRollup = config.PauseMediaOnRollup;
-                }
-                catch (Exception ex) { App.LogError("StartupLoadConfig", ex); }
+                bool restoreFiles = _restoreFilesOnDelete;
 
                 string storageDir = Core.Services.FenceVaultService.GetStorageDirectory(App.ConfigFolder, FenceId);
 
@@ -433,13 +506,32 @@ namespace DesktopFences
             _saveTimer.Tick += async (_, _) => { _saveTimer.Stop(); await PerformDiskWriteAsync(); };
 
             _portalDebounceTimer.Interval = TimeSpan.FromMilliseconds(200);
-            _portalDebounceTimer.Tick += (_, _) => { _portalDebounceTimer.Stop(); _ = RefreshPortalUIAsync(); };
+            _portalDebounceTimer.Tick += (_, _) =>
+            {
+                _portalDebounceTimer.Stop();
+                if (_isClosing || _isDeleted || !_isPortal) return;
+                _ = RefreshPortalUIAsync();
+            };
 
             _rollUpDebounceTimer.Interval = TimeSpan.FromMilliseconds(150);
             _rollUpDebounceTimer.Tick += (_, _) => { _rollUpDebounceTimer.Stop(); HandleDebouncedRollUp(); };
 
             _searchDebounceTimer.Interval = TimeSpan.FromMilliseconds(100);
             _searchDebounceTimer.Tick += (_, _) => { _searchDebounceTimer.Stop(); RefreshIconUI(); };
+
+            Core.Theming.ThemeEngine.ThemeApplied += OnThemeApplied;
+        }
+
+        private void OnThemeApplied(object? sender, Core.Theming.ThemeDefinition theme)
+        {
+            if (_isClosing || _isDeleted || _resourcesReleased) return;
+            if (!Dispatcher.CheckAccess())
+            {
+                Dispatcher.BeginInvoke(() => OnThemeApplied(sender, theme));
+                return;
+            }
+            if (_isClosing || _isDeleted || _resourcesReleased) return;
+            ResolveBodyColor();
         }
 
         public MainWindow(string fenceId) : this()
@@ -574,7 +666,27 @@ namespace DesktopFences
                         break;
 
                     case FenceColorSource.AutoMatch:
-                        _currentFenceColor = ThemeUtility.GetDominantWallpaperColor();
+                        if (ThemeUtility.TryGetCachedWallpaperColor(out Color cachedColor))
+                        {
+                            _currentFenceColor = cachedColor;
+                        }
+                        else
+                        {
+                            _ = Task.Run(() => ThemeUtility.GetDominantWallpaperColor()).ContinueWith(t =>
+                            {
+                                if (t.IsCompletedSuccessfully)
+                                {
+                                    Dispatcher.BeginInvoke(() =>
+                                    {
+                                        if (!_isClosing && !_isDeleted && !_resourcesReleased && _colorSource == FenceColorSource.AutoMatch)
+                                        {
+                                            _currentFenceColor = t.Result;
+                                            ApplyAcrylicBlur(_currentFenceColor, _currentOpacity);
+                                        }
+                                    });
+                                }
+                            }, TaskScheduler.Default);
+                        }
                         break;
 
                     default:
@@ -675,7 +787,9 @@ namespace DesktopFences
 
                 if (BackgroundMedia is not null)
                 {
-                    if (!string.IsNullOrWhiteSpace(_currentTheme.BackgroundMediaPath) && File.Exists(_currentTheme.BackgroundMediaPath))
+                    if (!string.IsNullOrWhiteSpace(_currentTheme.BackgroundMediaPath) &&
+                        !Core.Services.ShellLinkParser.IsUncPath(_currentTheme.BackgroundMediaPath) &&
+                        File.Exists(_currentTheme.BackgroundMediaPath))
                     {
                         Uri targetUri = new(_currentTheme.BackgroundMediaPath);
                         if (BackgroundMedia.Source != targetUri)
@@ -718,7 +832,7 @@ namespace DesktopFences
                 try
                 {
                     string json = await File.ReadAllTextAsync(_saveFilePath);
-                    if (JsonSerializer.Deserialize<FenceData>(json) is FenceData data)
+                    if (JsonSerializer.Deserialize(json, Core.AppJsonReadContext.Default.FenceData) is FenceData data)
                     {
                         bool wasHorizontallyRolledUp = data.IsRolledUp && double.IsFinite(data.Width) && data.Width > 0 && data.Width <= 40;
                         data.Left = double.IsFinite(data.Left) ? data.Left : 100;
@@ -733,13 +847,7 @@ namespace DesktopFences
                         data.IconSize = Math.Clamp(double.IsFinite(data.IconSize) ? data.IconSize : 48, 16, 256);
 
                         this.Left = data.Left; this.Top = data.Top;
-                        Rect virtualScreen = new(
-                            SystemParameters.VirtualScreenLeft,
-                            SystemParameters.VirtualScreenTop,
-                            SystemParameters.VirtualScreenWidth,
-                            SystemParameters.VirtualScreenHeight);
-                        Rect fenceBounds = new(data.Left, data.Top, data.Width, data.Height);
-                        bool isOnScreen = virtualScreen.IntersectsWith(fenceBounds);
+                        bool isOnScreen = IsBoundsOnAnyScreen(data.Width, data.Height);
                         if (!isOnScreen) { this.Left = 100; this.Top = 100; }
 
                         _isRolledUp = data.IsRolledUp;
@@ -826,7 +934,7 @@ namespace DesktopFences
                 string saveDir = Path.GetDirectoryName(_saveFilePath)!;
                 Directory.CreateDirectory(saveDir);
 
-                File.WriteAllText(tempPath, JsonSerializer.Serialize(data, _jsonOptions));
+                File.WriteAllText(tempPath, JsonSerializer.Serialize(data, Core.AppJsonWriteContext.Default.FenceData));
                 if (_isDeleted)
                 {
                     try { File.Delete(tempPath); } catch { }
@@ -866,7 +974,7 @@ namespace DesktopFences
                 string saveDir = Path.GetDirectoryName(_saveFilePath)!;
                 Directory.CreateDirectory(saveDir);
 
-                string json = JsonSerializer.Serialize(data, _jsonOptions);
+                string json = JsonSerializer.Serialize(data, Core.AppJsonWriteContext.Default.FenceData);
                 await File.WriteAllTextAsync(tempPath, json).ConfigureAwait(false);
                 if (_isDeleted)
                 {
@@ -1037,7 +1145,16 @@ namespace DesktopFences
         public void ApplyTheme(Core.ThemeSettings theme)
         {
             _currentTheme = theme;
-            ResolveBodyColor();
+            if (_colorSource == FenceColorSource.Theme &&
+                Core.Theming.ThemeEngine.TryParseColor(theme.BackgroundColor, out Color themeBg))
+            {
+                _currentFenceColor = Color.FromRgb(themeBg.R, themeBg.G, themeBg.B);
+                ApplyAcrylicBlur(_currentFenceColor, _currentOpacity);
+            }
+            else
+            {
+                ResolveBodyColor();
+            }
             UpdateDockOrientation();
         }
 
@@ -1099,7 +1216,29 @@ namespace DesktopFences
             source._isDeleted = true;
             source.IsPendingDeletion = true;
             string sourceSaveFile = Path.Combine(App.ConfigFolder, "Fences", $"{source.FenceId}.json");
-            try { if (File.Exists(sourceSaveFile)) File.Delete(sourceSaveFile); } catch (Exception ex) { LogError("MergeWithFence delete", ex); }
+            try
+            {
+                if (source._saveGate.Wait(2000))
+                {
+                    try
+                    {
+                        if (File.Exists(sourceSaveFile)) File.Delete(sourceSaveFile);
+                    }
+                    finally
+                    {
+                        source._saveGate.Release();
+                    }
+                }
+                else if (File.Exists(sourceSaveFile))
+                {
+                    File.Delete(sourceSaveFile);
+                }
+            }
+            catch (ObjectDisposedException)
+            {
+                try { if (File.Exists(sourceSaveFile)) File.Delete(sourceSaveFile); } catch (Exception ex) { LogError("MergeWithFence delete", ex); }
+            }
+            catch (Exception ex) { LogError("MergeWithFence delete", ex); }
             source.Close();
         }
 
@@ -1130,8 +1269,11 @@ namespace DesktopFences
                 _wasRolledUpBeforeDrag = _isRolledUp || _isTemporarilyRevealed;
                 if (_wasRolledUpBeforeDrag) { this.Width = _expandedWidth; this.Height = _expandedHeight; this.Left = _expandedLeft; this.Top = _expandedTop; }
                 _isRolledUp = false; _isTemporarilyRevealed = false; _isManualDragging = true;
-                _manualDragStartMouse = new System.Windows.Point(System.Windows.Forms.Cursor.Position.X, System.Windows.Forms.Cursor.Position.Y);
-                _manualDragStartLeft = this.Left; _manualDragStartTop = this.Top; HeaderBorder.CaptureMouse();
+                var cursorPos = System.Windows.Forms.Cursor.Position;
+                _manualDragLastMouse = new System.Windows.Point(cursorPos.X, cursorPos.Y);
+                _manualDragUnSnappedLeft = this.Left;
+                _manualDragUnSnappedTop = this.Top;
+                HeaderBorder.CaptureMouse();
                 e.Handled = true;
             }
         }
@@ -1140,15 +1282,20 @@ namespace DesktopFences
         {
             if (_isManualDragging)
             {
+                var cursorPos = System.Windows.Forms.Cursor.Position;
                 PresentationSource? source = PresentationSource.FromVisual(this);
                 double dpiX = source?.CompositionTarget?.TransformToDevice.M11 ?? 1.0;
                 double dpiY = source?.CompositionTarget?.TransformToDevice.M22 ?? 1.0;
 
-                double mouseDX = (System.Windows.Forms.Cursor.Position.X - _manualDragStartMouse.X) / dpiX;
-                double mouseDY = (System.Windows.Forms.Cursor.Position.Y - _manualDragStartMouse.Y) / dpiY;
+                double mouseDX = (cursorPos.X - _manualDragLastMouse.X) / dpiX;
+                double mouseDY = (cursorPos.Y - _manualDragLastMouse.Y) / dpiY;
+                _manualDragLastMouse = new System.Windows.Point(cursorPos.X, cursorPos.Y);
 
-                double newLeft = _manualDragStartLeft + mouseDX;
-                double newTop = _manualDragStartTop + mouseDY;
+                _manualDragUnSnappedLeft += mouseDX;
+                _manualDragUnSnappedTop += mouseDY;
+
+                double newLeft = _manualDragUnSnappedLeft;
+                double newTop = _manualDragUnSnappedTop;
 
                 double snapThresh = 25;
                 Rect workArea = GetCurrentScreenWorkingAreaLogical();
@@ -1371,7 +1518,7 @@ namespace DesktopFences
                 SearchBox.Text = "";
                 SearchBox.Visibility = Visibility.Collapsed;
 
-                MainGrid.Focus();
+                this.Focus();
             }
             else
             {
@@ -1396,7 +1543,7 @@ namespace DesktopFences
             {
                 SearchBox.Text = "";
                 SearchBox.Visibility = Visibility.Collapsed;
-                MainGrid.Focus();
+                this.Focus();
                 return true;
             }
 
@@ -1434,18 +1581,22 @@ namespace DesktopFences
         }
         private async void SearchBox_LostFocus(object sender, RoutedEventArgs e)
         {
-            await Task.Delay(50);
-            if (this.IsLoaded && !SearchBox.IsFocused && string.IsNullOrWhiteSpace(SearchBox.Text))
+            try
             {
-                SearchBox.Visibility = Visibility.Collapsed;
-                if (!this.IsMouseOver && _isRolledUp && _isTemporarilyRevealed)
+                await Task.Delay(50);
+                if (this.IsLoaded && !SearchBox.IsFocused && string.IsNullOrWhiteSpace(SearchBox.Text))
                 {
-                    _rollUpDebounceTimer.Stop();
-                    _rollUpDebounceTimer.Start();
+                    SearchBox.Visibility = Visibility.Collapsed;
+                    if (!this.IsMouseOver && _isRolledUp && _isTemporarilyRevealed)
+                    {
+                        _rollUpDebounceTimer.Stop();
+                        _rollUpDebounceTimer.Start();
+                    }
                 }
             }
+            catch (Exception ex) { LogError("SearchBox_LostFocus", ex); }
         }
-        private void SearchBox_KeyDown(object sender, KeyEventArgs e) { if (e.Key == Key.Escape) { SearchBox.Text = ""; SearchBox.Visibility = Visibility.Collapsed; e.Handled = true; MainGrid.Focus(); } }
+        private void SearchBox_KeyDown(object sender, KeyEventArgs e) { if (e.Key == Key.Escape) { SearchBox.Text = ""; SearchBox.Visibility = Visibility.Collapsed; e.Handled = true; this.Focus(); } }
 
         private void Window_MouseEnter(object sender, MouseEventArgs e)
         {
@@ -1544,7 +1695,7 @@ namespace DesktopFences
                     try
                     {
                         FileAttributes attrs = File.GetAttributes(file);
-                        if ((attrs & (FileAttributes.Hidden | FileAttributes.System)) != 0) continue;
+                        if ((attrs & (FileAttributes.Hidden | FileAttributes.System | FileAttributes.ReparsePoint)) != 0) continue;
                     }
                     catch { continue; }
 
@@ -1843,8 +1994,8 @@ namespace DesktopFences
                 }
             }
         }
-        private void Menu_Settings_Click(object sender, RoutedEventArgs e) { SettingsWindow settings = new(this) { Owner = this }; settings.ShowDialog(); }
-        private void Menu_EditColor_Click(object sender, RoutedEventArgs e) { SettingsWindow settings = new(this) { Owner = this }; settings.SwitchToTab("ThemeEditorGrid"); settings.ShowDialog(); }
+        private void Menu_Settings_Click(object sender, RoutedEventArgs e) => App.OpenSettings(this);
+        private void Menu_EditColor_Click(object sender, RoutedEventArgs e) => App.OpenSettings(this, "FencesGrid");
         private void Menu_NewPortal_Click(object sender, RoutedEventArgs e)
         {
             var dialog = new OpenFolderDialog { Title = "Select a folder to mirror in the Portal Fence" };
@@ -2025,8 +2176,10 @@ namespace DesktopFences
 
         private void Portal_FileChanged(object sender, FileSystemEventArgs e)
         {
+            if (_isClosing || _isDeleted || !_isPortal) return;
             Dispatcher.InvokeAsync(() =>
             {
+                if (_isClosing || _isDeleted || !_isPortal) return;
                 _portalDebounceTimer.Stop();
                 _portalDebounceTimer.Start();
             }, DispatcherPriority.Background);
@@ -2034,7 +2187,7 @@ namespace DesktopFences
 
         private async Task RefreshPortalUIAsync()
         {
-            if (!_isPortal) return;
+            if (_isClosing || _isDeleted || !_isPortal) return;
             string targetPortalPath = _portalPath;
 
             if (string.IsNullOrWhiteSpace(targetPortalPath) || !Directory.Exists(targetPortalPath))
@@ -2081,10 +2234,11 @@ namespace DesktopFences
                     if (panel != null) IconPanel.Children.Remove(panel);
                 }
 
+                var loadToken = _iconLoadCts?.Token ?? CancellationToken.None;
                 foreach (var f in toAdd)
                 {
                     _currentFiles.Add(f);
-                    AddIconToUI(f);
+                    _ = AddIconToUIAsync(f, loadToken);
                 }
 
                 if (_saveSortMethod != "None" && _saveSortMethod != "Custom" && _saveSortMethod != "DateAdd")
@@ -2336,8 +2490,7 @@ namespace DesktopFences
                     if (!tab.IsPortal && tab.Files.Count > 0)
                     {
                         string storageDir = Core.Services.FenceVaultService.GetStorageDirectory(App.ConfigFolder, FenceId);
-                        bool restoreToDesktop = true;
-                        try { restoreToDesktop = ConfigStore.Read().RestoreFilesOnDelete; } catch { }
+                        bool restoreToDesktop = _restoreFilesOnDelete;
                         string desktopPath = Environment.GetFolderPath(Environment.SpecialFolder.Desktop);
 
                         foreach (string f in tab.Files)
@@ -2465,6 +2618,17 @@ namespace DesktopFences
 
                         newFence.SetInitialTab(tab);
                         newFence.Show();
+                        try
+                        {
+                            Point relToNew = newFence.PointFromScreen(new Point(cursor.X, cursor.Y));
+                            double adjustedLeft = newFence.Left + relToNew.X - 50;
+                            double adjustedTop = newFence.Top + relToNew.Y - 20;
+                            newFence.Left = adjustedLeft;
+                            newFence.Top = adjustedTop;
+                            newFence._expandedLeft = adjustedLeft;
+                            newFence._expandedTop = adjustedTop;
+                        }
+                        catch { }
                     }
                     else if (result == DragDropEffects.Move)
                     {
@@ -2474,6 +2638,14 @@ namespace DesktopFences
                     }
                 }
             }
+        }
+
+        private void TabBarScroller_PreviewMouseWheel(object sender, MouseWheelEventArgs e)
+        {
+            if (TabBarScroller is null || TabBarScroller.ScrollableWidth <= 0) return;
+            double offset = TabBarScroller.HorizontalOffset - (e.Delta / 2.0);
+            TabBarScroller.ScrollToHorizontalOffset(Math.Clamp(offset, 0, TabBarScroller.ScrollableWidth));
+            e.Handled = true;
         }
 
         private void TabBar_SelectionChanged(object sender, SelectionChangedEventArgs e)
@@ -2807,8 +2979,9 @@ namespace DesktopFences
             double expectedWidth = CurrentIconSize + 24;
             foreach (string file in _currentFiles)
             {
-                string fileName = Path.GetFileName(file);
-                if (!string.IsNullOrWhiteSpace(searchQuery) && !fileName.Contains(searchQuery, StringComparison.OrdinalIgnoreCase)) continue;
+                if (!string.IsNullOrWhiteSpace(searchQuery) &&
+                    !Path.GetFileName(file.AsSpan()).Contains(searchQuery.AsSpan(), StringComparison.OrdinalIgnoreCase))
+                    continue;
 
                 StackPanel? panel = null;
                 if (existingByPath.TryGetValue(file, out var queue) && queue.Count > 0)
@@ -2824,7 +2997,7 @@ namespace DesktopFences
                 }
                 else
                 {
-                    AddIconToUI(file, loadToken);
+                    _ = AddIconToUIAsync(file, loadToken);
                 }
             }
         }
@@ -2916,10 +3089,20 @@ namespace DesktopFences
             }
         }
 
-        private async void AddIconToUI(string file, CancellationToken loadToken = default)
+        private async Task AddIconToUIAsync(string file, CancellationToken loadToken = default)
         {
             string currentFilePath = file; double containerWidth = CurrentIconSize + 24;
-            StackPanel itemContainer = new() { Orientation = Orientation.Vertical, Margin = new Thickness(8, 3, 8, 3), Width = containerWidth, ToolTip = currentFilePath, Background = Brushes.Transparent, AllowDrop = true };
+            StackPanel itemContainer = new()
+            {
+                Orientation = Orientation.Vertical,
+                Margin = new Thickness(8, 3, 8, 3),
+                Width = containerWidth,
+                ToolTip = currentFilePath,
+                Background = Brushes.Transparent,
+                AllowDrop = true,
+                Focusable = true,
+                FocusVisualStyle = null
+            };
 
             double imageHeight = CurrentIconSize;
             Image iconImage = new() { Width = CurrentIconSize, Height = imageHeight, Margin = new Thickness(0), SnapsToDevicePixels = true, UseLayoutRounding = true, Stretch = Stretch.Uniform };
@@ -3031,7 +3214,8 @@ namespace DesktopFences
                         if (!string.IsNullOrWhiteSpace(proposedName) &&
                             proposedName.IndexOfAny(Path.GetInvalidFileNameChars()) < 0 &&
                             !proposedName.Contains('/') && !proposedName.Contains('\\') &&
-                            proposedName != "." && proposedName != "..")
+                            proposedName != "." && proposedName != ".." &&
+                            string.Equals(Core.Services.FenceVaultService.SanitizeFenceId(proposedName), proposedName, StringComparison.Ordinal))
                         {
                             string? dir = Path.GetDirectoryName(currentFilePath);
                             bool isDirectory = Directory.Exists(currentFilePath);
@@ -3177,32 +3361,83 @@ namespace DesktopFences
             itemContainer.PreviewMouseLeftButtonDown += (_, args) => { this.Focus(); dragStartPoint = args.GetPosition(null); bool isCtrlPressed = Keyboard.IsKeyDown(Key.LeftCtrl) || Keyboard.IsKeyDown(Key.RightCtrl); if (isCtrlPressed) { if (_selectedItems.Contains(itemContainer)) { itemContainer.Background = Brushes.Transparent; _selectedItems.Remove(itemContainer); } else { itemContainer.Background = HighlightBrush; _selectedItems.Add(itemContainer); } } else if (!_selectedItems.Contains(itemContainer)) { ClearSelection(); itemContainer.Background = HighlightBrush; _selectedItems.Add(itemContainer); } };
             itemContainer.PreviewMouseRightButtonDown += (_, _) => { if (!_selectedItems.Contains(itemContainer)) { ClearSelection(); itemContainer.Background = HighlightBrush; _selectedItems.Add(itemContainer); } };
             itemContainer.PreviewMouseMove += (_, args) => { if (args.LeftButton == MouseButtonState.Pressed && dragStartPoint.HasValue) { Point currentPoint = args.GetPosition(null); if (Math.Abs(currentPoint.X - dragStartPoint.Value.X) > SystemParameters.MinimumHorizontalDragDistance || Math.Abs(currentPoint.Y - dragStartPoint.Value.Y) > SystemParameters.MinimumVerticalDragDistance) { string[] draggedFiles; if (_selectedItems.Contains(itemContainer) && _selectedItems.Count > 1) { draggedFiles = [.. _selectedItems.Select(panel => panel.ToolTip.ToString()!)]; } else { draggedFiles = [currentFilePath]; } DataObject dragData = new(DataFormats.FileDrop, draggedFiles); dragData.SetData("FenceSourceId", FenceId); DragDropEffects result = DragDrop.DoDragDrop(itemContainer, dragData, DragDropEffects.Move | DragDropEffects.Copy); if (result == DragDropEffects.Move) { foreach (string f in draggedFiles) _currentFiles.Remove(f); ClearSelection(); ApplySorting(); SaveFenceState(); } dragStartPoint = null; } } };
+            void LaunchItem()
+            {
+                if (File.Exists(currentFilePath) || Directory.Exists(currentFilePath))
+                {
+                    try
+                    {
+                        if (_isPortal && !ConfirmPortalLaunch(currentFilePath)) return;
+                        string? workDir = Path.GetDirectoryName(currentFilePath);
+                        System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+                        {
+                            FileName = currentFilePath,
+                            WorkingDirectory = string.IsNullOrEmpty(workDir) ? string.Empty : workDir,
+                            UseShellExecute = true
+                        });
+                    }
+                    catch (Exception ex) { MessageBox.Show($"Could not open file.\nError: {ex.Message}", "Launch Error"); }
+                }
+                else
+                {
+                    MessageBox.Show("This file or folder no longer exists.", "Error", MessageBoxButton.OK, MessageBoxImage.Warning);
+                    _currentFiles.Remove(currentFilePath);
+                    RefreshIconUI();
+                    SaveFenceState();
+                }
+            }
+
+            itemContainer.GotKeyboardFocus += (_, _) =>
+            {
+                if (!_selectedItems.Contains(itemContainer) && Keyboard.Modifiers == ModifierKeys.None)
+                {
+                    ClearSelection();
+                    itemContainer.Background = HighlightBrush;
+                    _selectedItems.Add(itemContainer);
+                }
+            };
+            itemContainer.KeyDown += (_, args) =>
+            {
+                if (args.OriginalSource is TextBox) return;
+                if (args.Key is Key.Enter or Key.Space)
+                {
+                    args.Handled = true;
+                    LaunchItem();
+                }
+                else if (args.Key == Key.F2)
+                {
+                    args.Handled = true;
+                    TriggerRename();
+                }
+                else if (args.Key is Key.Left or Key.Right or Key.Up or Key.Down)
+                {
+                    var items = IconPanel.Children.OfType<StackPanel>().ToList();
+                    int idx = items.IndexOf(itemContainer);
+                    if (idx < 0 || items.Count <= 1) return;
+                    double panelWidth = IconPanel.ActualWidth > 0 ? IconPanel.ActualWidth : 220;
+                    double cellWidth = containerWidth + 16;
+                    int cols = Math.Max(1, (int)(panelWidth / cellWidth));
+                    int delta = args.Key switch
+                    {
+                        Key.Left => -1,
+                        Key.Right => 1,
+                        Key.Up => -cols,
+                        Key.Down => cols,
+                        _ => 0
+                    };
+                    int next = Math.Clamp(idx + delta, 0, items.Count - 1);
+                    if (next != idx)
+                    {
+                        items[next].Focus();
+                        args.Handled = true;
+                    }
+                }
+            };
             itemContainer.MouseDown += (_, args) =>
             {
                 if (args.ClickCount == 2 && args.ChangedButton == MouseButton.Left)
                 {
-                    if (File.Exists(currentFilePath) || Directory.Exists(currentFilePath))
-                    {
-                        try
-                        {
-                            if (_isPortal && !ConfirmPortalLaunch(currentFilePath)) return;
-                            string? workDir = Path.GetDirectoryName(currentFilePath);
-                            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
-                            {
-                                FileName = currentFilePath,
-                                WorkingDirectory = string.IsNullOrEmpty(workDir) ? string.Empty : workDir,
-                                UseShellExecute = true
-                            });
-                        }
-                        catch (Exception ex) { MessageBox.Show($"Could not open file.\nError: {ex.Message}", "Launch Error"); }
-                    }
-                    else
-                    {
-                        MessageBox.Show("This file or folder no longer exists.", "Error", MessageBoxButton.OK, MessageBoxImage.Warning);
-                        _currentFiles.Remove(currentFilePath);
-                        RefreshIconUI();
-                        SaveFenceState();
-                    }
+                    LaunchItem();
                 }
             };
 
@@ -3245,7 +3480,8 @@ namespace DesktopFences
             {
                 var info = Core.Services.ShellLinkParser.ParseLnk(filePath);
                 bool hasTarget = !string.IsNullOrWhiteSpace(info.TargetPath);
-                bool isUnc = Core.Services.ShellLinkParser.IsUncPath(info.TargetPath);
+                bool isUnc = Core.Services.ShellLinkParser.IsUncPath(info.TargetPath)
+                    || Core.Services.ShellLinkParser.IsUncPath(info.WorkingDirectory);
                 bool targetExists = hasTarget && !isUnc && (File.Exists(info.TargetPath) || Directory.Exists(info.TargetPath));
                 bool isDangerousTarget = !hasTarget || isUnc || !targetExists
                     || Core.Services.ShellLinkParser.IsDangerousExtension(info.TargetPath)
@@ -3296,21 +3532,27 @@ namespace DesktopFences
         private static string ResolveShortcutIconTarget(string shortcutPath)
         {
             var info = Core.Services.ShellLinkParser.ParseLnk(shortcutPath);
-            if (!string.IsNullOrWhiteSpace(info.TargetPath) &&
-                !Core.Services.ShellLinkParser.IsUncPath(info.TargetPath) &&
-                (File.Exists(info.TargetPath) || Directory.Exists(info.TargetPath)))
+            if (!string.IsNullOrWhiteSpace(info.TargetPath))
             {
-                return info.TargetPath;
+                if (Core.Services.ShellLinkParser.IsUncPath(info.TargetPath))
+                    return info.TargetPath;
+                if (File.Exists(info.TargetPath) || Directory.Exists(info.TargetPath))
+                    return info.TargetPath;
             }
 
             if (!string.IsNullOrWhiteSpace(info.IconLocation))
             {
-                string iconPath = info.IconLocation.Split(',')[0].Trim().Trim('"');
-                if (!string.IsNullOrWhiteSpace(iconPath) &&
-                    !Core.Services.ShellLinkParser.IsUncPath(iconPath) &&
-                    File.Exists(iconPath))
+                int commaIdx = info.IconLocation.IndexOf(',');
+                ReadOnlySpan<char> rawIcon = commaIdx >= 0
+                    ? info.IconLocation.AsSpan(0, commaIdx)
+                    : info.IconLocation.AsSpan();
+                string iconPath = rawIcon.Trim().Trim('"').ToString();
+                if (!string.IsNullOrWhiteSpace(iconPath))
                 {
-                    return iconPath;
+                    if (Core.Services.ShellLinkParser.IsUncPath(iconPath))
+                        return iconPath;
+                    if (File.Exists(iconPath))
+                        return iconPath;
                 }
             }
 
@@ -3376,7 +3618,9 @@ namespace DesktopFences
                     if (!string.IsNullOrEmpty(urlInfo.IconFile))
                     {
                         string iconFile = Environment.ExpandEnvironmentVariables(urlInfo.IconFile);
-                        if (!Core.Services.ShellLinkParser.IsUncPath(iconFile) && File.Exists(iconFile))
+                        if (Core.Services.ShellLinkParser.IsUncPath(iconFile))
+                            return null;
+                        if (File.Exists(iconFile))
                         {
                             uint sizeRequest = (uint)((16 << 16) | pixelSize);
                             IntPtr hIconL = IntPtr.Zero;
@@ -3404,7 +3648,7 @@ namespace DesktopFences
                 try
                 {
                     NativeMethods.SHFILEINFO shinfo = new();
-                    IntPtr result = NativeMethods.SHGetFileInfo(filePath, 0, ref shinfo, (uint)Marshal.SizeOf(shinfo), 0x000000100 | 0x000000000);
+                    IntPtr result = NativeMethods.SHGetFileInfo(filePath, 0, ref shinfo, (uint)Marshal.SizeOf<NativeMethods.SHFILEINFO>(), 0x000000100 | 0x000000000);
                     if (result != IntPtr.Zero && shinfo.hIcon != IntPtr.Zero)
                     {
                         ImageSource imgSrc;
@@ -3477,124 +3721,143 @@ namespace DesktopFences
                 }
                 catch (Exception ex) { LogError($"Binary Extraction Failed: {filePath}", ex); }
             }
-            try { NativeMethods.SHFILEINFO shinfo = new(); IntPtr result = NativeMethods.SHGetFileInfo(filePath, 0, ref shinfo, (uint)Marshal.SizeOf(shinfo), 0x000000100 | 0x000000000); if (result != IntPtr.Zero && shinfo.hIcon != IntPtr.Zero) { ImageSource imgSrc; try { imgSrc = Imaging.CreateBitmapSourceFromHIcon(shinfo.hIcon, Int32Rect.Empty, BitmapSizeOptions.FromEmptyOptions()); imgSrc.Freeze(); } finally { NativeMethods.DestroyIcon(shinfo.hIcon); } return imgSrc; } } catch (Exception ex) { LogError($"Win32 Fallback Failed: {filePath}", ex); }
+            try { NativeMethods.SHFILEINFO shinfo = new(); IntPtr result = NativeMethods.SHGetFileInfo(filePath, 0, ref shinfo, (uint)Marshal.SizeOf<NativeMethods.SHFILEINFO>(), 0x000000100 | 0x000000000); if (result != IntPtr.Zero && shinfo.hIcon != IntPtr.Zero) { ImageSource imgSrc; try { imgSrc = Imaging.CreateBitmapSourceFromHIcon(shinfo.hIcon, Int32Rect.Empty, BitmapSizeOptions.FromEmptyOptions()); imgSrc.Freeze(); } finally { NativeMethods.DestroyIcon(shinfo.hIcon); } return imgSrc; } } catch (Exception ex) { LogError($"Win32 Fallback Failed: {filePath}", ex); }
             return null;
         }
 
         private async void Window_Loaded(object sender, RoutedEventArgs e)
         {
-            string globalConfigPath = Path.Combine(App.ConfigFolder, "global_config.json");
-            bool isFirstRun = !File.Exists(globalConfigPath);
-            bool showInTaskbar = true;
-            GlobalConfig? loadedConfig = null;
-
             try
             {
-                loadedConfig = await ConfigStore.ReadAsync();
-                showInTaskbar = loadedConfig.ShowTaskbarIcon;
-                _globalGhostMode = loadedConfig.EnableGhostMode;
-            }
-            catch { }
+                string globalConfigPath = Path.Combine(App.ConfigFolder, "global_config.json");
+                bool isFirstRun = !File.Exists(globalConfigPath);
+                bool showInTaskbar = true;
+                GlobalConfig? loadedConfig = null;
 
-            this.ShowInTaskbar = showInTaskbar;
-
-            try
-            {
-                string fenceDir = Path.GetDirectoryName(_saveFilePath)!;
-                if (Directory.Exists(fenceDir))
-                {
-                    foreach (string stale in Directory.GetFiles(fenceDir, "*.json.*.tmp"))
-                    {
-                        if (File.GetLastWriteTimeUtc(stale) < DateTime.UtcNow.AddMinutes(-5))
-                            try { File.Delete(stale); } catch { }
-                    }
-                }
-            }
-            catch (Exception ex) { LogError("SweepStaleTempFiles", ex); }
-
-            await LoadFenceStateAsync();
-
-            if (!File.Exists(_saveFilePath))
-            {
-                _expandedLeft = this.Left;
-                _expandedTop = this.Top;
-                _expandedWidth = this.Width;
-                _expandedHeight = this.Height;
-            }
-
-            if (loadedConfig is not null)
-            {
                 try
                 {
-                    var active = Core.Theming.ThemeCatalog.Get(
-                        !string.IsNullOrWhiteSpace(loadedConfig.ThemeId) ? loadedConfig.ThemeId : loadedConfig.Theme.ThemeName);
-
-                    ApplyTheme(new Core.ThemeSettings
-                    {
-                        ThemeName = active.Name,
-                        BackgroundColor = active.Colors.Background ?? "",
-                        HeaderColor = active.Colors.Header ?? "",
-                        FontColor = active.Colors.TextPrimary ?? "",
-                        SecondaryFontColor = active.Colors.TextSecondary ?? "",
-                        AccentColor = active.Colors.Accent ?? "",
-                        BackgroundMediaPath = loadedConfig.Theme.BackgroundMediaPath,
-                        MediaOpacity = loadedConfig.Theme.MediaOpacity,
-                        RollUpAnimation = loadedConfig.Theme.RollUpAnimation
-                    });
+                    loadedConfig = await ConfigStore.ReadAsync();
+                    showInTaskbar = loadedConfig.ShowTaskbarIcon;
+                    _globalGhostMode = loadedConfig.EnableGhostMode;
+                    _restoreFilesOnDelete = loadedConfig.RestoreFilesOnDelete;
+                    App.PauseMediaOnRollup = loadedConfig.PauseMediaOnRollup;
                 }
                 catch { }
-            }
 
-            ResolveBodyColor();
+                this.ShowInTaskbar = showInTaskbar;
 
-            var helper = new WindowInteropHelper(this);
-            _cachedHwnd = helper.Handle;
-            ApplyRoundedWindowCorners(_cachedHwnd);
-
-            IntPtr exStyle = NativeMethods.GetWindowLongPtr(_cachedHwnd, NativeMethods.GWL_EXSTYLE);
-            NativeMethods.SetWindowLongPtr(_cachedHwnd, NativeMethods.GWL_EXSTYLE, new IntPtr(exStyle.ToInt64() | NativeMethods.WS_EX_TOOLWINDOW));
-
-            _hwndSource = HwndSource.FromHwnd(_cachedHwnd);
-            if (_hwndSource is not null) { _wndProcHook = new HwndSourceHook(WndProc); _hwndSource.AddHook(_wndProcHook); }
-
-            this.PreviewKeyDown += Window_PreviewKeyDown; this.PreviewMouseDown += Window_PreviewMouseDown;
-            IconPanel.MouseRightButtonDown += (_, args) => { if (args.OriginalSource is ScrollViewer || args.OriginalSource is WrapPanel || args.OriginalSource == IconPanel) { ClearSelection(); _isContextMenuOpen = true; HeaderContextMenu.PlacementTarget = IconPanel; HeaderContextMenu.Placement = System.Windows.Controls.Primitives.PlacementMode.MousePoint; HeaderContextMenu.IsOpen = true; args.Handled = true; } };
-
-            if (MenuRollUpFence is not null) MenuRollUpFence.IsCheckable = true;
-
-            HeaderContextMenu.Opened += (_, _) =>
-            {
-                _isContextMenuOpen = true;
-                if (MenuRollUpFence is not null) MenuRollUpFence.IsChecked = _isRolledUp;
-                UpdateViewMenuCheckmarks();
-            };
-            HeaderContextMenu.Closed += (_, _) => HandleMenuClosed();
-
-            if (isFirstRun)
-            {
-                await ConfigStore.UpdateAsync(c =>
+                try
                 {
-                    c.FirstRunComplete = true;
-                    c.ShowTaskbarIcon = true;
-                    c.RestoreFilesOnDelete = true;
-                    c.EnableGhostMode = false;
-                });
-                SettingsWindow settings = new(this, true) { Owner = this };
-                settings.ShowDialog();
+                    string fenceDir = Path.GetDirectoryName(_saveFilePath)!;
+                    if (Directory.Exists(fenceDir))
+                    {
+                        foreach (string stale in Directory.GetFiles(fenceDir, "*.json.*.tmp"))
+                        {
+                            if (File.GetLastWriteTimeUtc(stale) < DateTime.UtcNow.AddMinutes(-5))
+                                try { File.Delete(stale); } catch { }
+                        }
+                    }
+                }
+                catch (Exception ex) { LogError("SweepStaleTempFiles", ex); }
+
+                await LoadFenceStateAsync();
+
+                if (!File.Exists(_saveFilePath))
+                {
+                    _expandedLeft = this.Left;
+                    _expandedTop = this.Top;
+                    _expandedWidth = this.Width;
+                    _expandedHeight = this.Height;
+                }
+
+                if (loadedConfig is not null)
+                {
+                    try
+                    {
+                        var active = Core.Theming.ThemeCatalog.Get(
+                            !string.IsNullOrWhiteSpace(loadedConfig.ThemeId) ? loadedConfig.ThemeId : loadedConfig.Theme.ThemeName);
+
+                        ApplyTheme(new Core.ThemeSettings
+                        {
+                            ThemeName = active.Name,
+                            BackgroundColor = active.Colors.Background ?? "",
+                            HeaderColor = active.Colors.Header ?? "",
+                            FontColor = active.Colors.TextPrimary ?? "",
+                            SecondaryFontColor = active.Colors.TextSecondary ?? "",
+                            AccentColor = active.Colors.Accent ?? "",
+                            BackgroundMediaPath = loadedConfig.Theme.BackgroundMediaPath,
+                            MediaOpacity = loadedConfig.Theme.MediaOpacity,
+                            RollUpAnimation = loadedConfig.Theme.RollUpAnimation
+                        });
+                    }
+                    catch { }
+                }
+
+                ResolveBodyColor();
+
+                var helper = new WindowInteropHelper(this);
+                _cachedHwnd = helper.Handle;
+                ApplyRoundedWindowCorners(_cachedHwnd);
+
+                IntPtr exStyle = NativeMethods.GetWindowLongPtr(_cachedHwnd, NativeMethods.GWL_EXSTYLE);
+                NativeMethods.SetWindowLongPtr(_cachedHwnd, NativeMethods.GWL_EXSTYLE, new IntPtr(exStyle.ToInt64() | NativeMethods.WS_EX_TOOLWINDOW));
+                PinToDesktop();
+
+                _hwndSource = HwndSource.FromHwnd(_cachedHwnd);
+                if (_hwndSource is not null) { _wndProcHook = new HwndSourceHook(WndProc); _hwndSource.AddHook(_wndProcHook); }
+
+                this.PreviewKeyDown += Window_PreviewKeyDown; this.PreviewMouseDown += Window_PreviewMouseDown;
+                IconPanel.MouseRightButtonDown += (_, args) => { if (args.OriginalSource is ScrollViewer || args.OriginalSource is WrapPanel || args.OriginalSource == IconPanel) { ClearSelection(); _isContextMenuOpen = true; HeaderContextMenu.PlacementTarget = IconPanel; HeaderContextMenu.Placement = System.Windows.Controls.Primitives.PlacementMode.MousePoint; HeaderContextMenu.IsOpen = true; args.Handled = true; } };
+
+                if (MenuRollUpFence is not null) MenuRollUpFence.IsCheckable = true;
+
+                HeaderContextMenu.Opened += (_, _) =>
+                {
+                    _isContextMenuOpen = true;
+                    if (MenuRollUpFence is not null) MenuRollUpFence.IsChecked = _isRolledUp;
+                    UpdateViewMenuCheckmarks();
+                };
+                HeaderContextMenu.Closed += (_, _) => HandleMenuClosed();
+
+                if (isFirstRun)
+                {
+                    await ConfigStore.UpdateAsync(c =>
+                    {
+                        c.FirstRunComplete = true;
+                        c.ShowTaskbarIcon = true;
+                        c.RestoreFilesOnDelete = true;
+                        c.EnableGhostMode = false;
+                    });
+                    SettingsWindow settings = new(this, true) { Owner = this };
+                    settings.ShowDialog();
+                }
+                if (!this.IsMouseOver) AnimateGhostMode(false);
+
+                ApplyPendingPortal();
+
+                if (!_isDeleted && !_loadFailed && !File.Exists(_saveFilePath))
+                {
+                    try { await PerformDiskWriteAsync(); }
+                    catch (Exception ex) { LogError("InitialFenceWrite", ex); }
+                }
             }
-            if (!this.IsMouseOver) AnimateGhostMode(false);
-
-            ApplyPendingPortal();
-
-            if (!_isDeleted && !_loadFailed && !File.Exists(_saveFilePath))
+            catch (Exception ex)
             {
-                try { await PerformDiskWriteAsync(); }
-                catch (Exception ex) { LogError("InitialFenceWrite", ex); }
+                LogError("Window_Loaded", ex);
             }
         }
 
         private unsafe IntPtr WndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
         {
+            if (msg == NativeMethods.WM_SYSCOMMAND && Core.Services.DesktopShellPinService.IsMinimizeSysCommand(wParam))
+            {
+                handled = true;
+                return IntPtr.Zero;
+            }
+            if (TaskbarCreatedMessage != 0 && msg == TaskbarCreatedMessage)
+            {
+                _ = Dispatcher.InvokeAsync(PinToDesktop, DispatcherPriority.Background);
+            }
             if (msg == NativeMethods.WM_WINDOWPOSCHANGING && lParam != IntPtr.Zero && !_isManualDragging)
             {
                 NativeMethods.WINDOWPOS* pPos = (NativeMethods.WINDOWPOS*)lParam;
@@ -3618,12 +3881,22 @@ namespace DesktopFences
             }
             if (msg == NativeMethods.WM_SETTINGCHANGE && (nint)wParam == NativeMethods.SPI_SETDESKWALLPAPER)
             {
+                _ = Dispatcher.InvokeAsync(PinToDesktop, DispatcherPriority.Background);
                 if (_colorSource == FenceColorSource.AutoMatch)
                 {
                     _ = Dispatcher.InvokeAsync(() => ResolveBodyColor(), DispatcherPriority.Background);
                 }
             }
             return IntPtr.Zero;
+        }
+
+        protected override void OnStateChanged(EventArgs e)
+        {
+            base.OnStateChanged(e);
+            if (WindowState == WindowState.Minimized)
+            {
+                WindowState = WindowState.Normal;
+            }
         }
 
         private void Window_PreviewKeyDown(object sender, KeyEventArgs e)
@@ -3667,6 +3940,7 @@ namespace DesktopFences
 
         protected override void OnClosed(EventArgs e)
         {
+            Core.Theming.ThemeEngine.ThemeApplied -= OnThemeApplied;
             if (_wndProcHook is not null && _hwndSource is not null)
             {
                 try { _hwndSource.RemoveHook(_wndProcHook); } catch (Exception ex) { LogError("RemoveHook", ex); }
@@ -3687,7 +3961,17 @@ namespace DesktopFences
             _iconLoadCts = null;
 
             try { _iconSemaphore?.Dispose(); } catch (Exception ex) { LogError("DisposeSemaphore", ex); }
-            try { _saveGate?.Dispose(); } catch (Exception ex) { LogError("DisposeSaveGate", ex); }
+            if (!_isDeleted)
+            {
+                if (_saveGate.Wait(200))
+                {
+                    try { _saveGate.Dispose(); } catch (Exception ex) { LogError("DisposeSaveGate", ex); }
+                }
+            }
+            else
+            {
+                try { _saveGate.Dispose(); } catch { }
+            }
             DisposePortalWatcher();
 
             _portalDebounceTimer?.Stop();

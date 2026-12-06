@@ -4,10 +4,19 @@
 
 **Fluid Fences** is a fast, lightweight, open-source desktop organizer for Windows 10 and 11. It lets you group your desktop shortcuts, files, and folders into sleek, translucent glass containers ("fences") that stay right on your wallpaper.
 
-![Version](https://img.shields.io/badge/version-2.4.0-blue.svg)
+![Version](https://img.shields.io/badge/version-2.4.2-blue.svg)
 ![License](https://img.shields.io/badge/license-GPLv3-blue.svg)
 ![Platform](https://img.shields.io/badge/platform-Windows%2010%20%7C%2011%20(64--bit)-0078D6)
 ![WCAG AAA](https://img.shields.io/badge/accessibility-100%25%20WCAG%20AAA-brightgreen.svg)
+
+---
+
+## What's New in v2.4.2
+
+- **Win+D & Aero Peek Persistence**: Fences stay anchored to the desktop shell across Windows 10 and Windows 11 (including 24H2+), remaining visible when pressing `Win+D` (Show Desktop) or hovering Aero Peek while normal application windows still layer cleanly above them and Zen Mode continues hiding them on demand.
+- **Lifecycle, Navigation & DPI Fixes**: Fixed deleting the last fence exiting the tray app, synchronized fence body and acrylic colors during animated theme changes, enabled keyboard navigation (`Enter`/`Space`/`F2`/arrows) for fence items, added horizontal mousewheel scrolling for overflowing fence tabs, and improved mixed-DPI fence restore, dragging, and tab tear-off positioning.
+- **Performance & Memory Reduction**: Added source-generated `System.Text.Json` contexts, pooled wallpaper path and multi-frame sampling buffers, reused theme transition brushes across frames, moved uncached auto-match wallpaper sampling off the UI thread, and updated `SanitizeFenceId` with `SearchValues`.
+- **Security, CI & Test Suite Expansion**: Fixed `IShellItemImageFactory.GetImage` by-value ABI marshalling, hardened `.lnk`/`.url` parsing and updater redirect checks, streamlined release NuGet packaging (`publish-nuget.yml` + `ci.yml`), pinned `.NET 10` in `global.json`, and expanded the test suite to `129` passing tests.
 
 ---
 
@@ -97,6 +106,7 @@ Fluid Fences lives quietly in your **Windows System Tray** (bottom-right corner 
 
 | Shortcut / Action | Result |
 | :--- | :--- |
+| **`Win + D`** *(Show Desktop)* | Fences remain visible on the desktop (use **`Ctrl + Alt + Z`** for Zen Mode when you want to hide all fences) |
 | **`Ctrl + Alt + Z`** *(or `Ctrl + Shift + Z`)* | Toggle **Zen Mode** (hide/show all fences) |
 | **Double-click empty desktop** | Toggle **Zen Mode** *(can be enabled/disabled in Settings)* |
 | **Double-click fence header** | Roll up or unroll the fence |
@@ -110,7 +120,7 @@ Fluid Fences lives quietly in your **Windows System Tray** (bottom-right corner 
 
 ## Installation
 
-1. Download the latest **`FluidFences-2.4.0-Setup.exe`** installer from the [Releases page](https://github.com/Dave-Debugs/Fluid.Fences/releases).
+1. Download the latest **`FluidFences-2.4.2-Setup.exe`** installer from the [Releases page](https://github.com/Dave-Debugs/Fluid.Fences/releases).
 2. Run the installer and launch **Fluid Fences**.
 
 - **No extra downloads needed**: The installer is 100% self-contained (you do not need to install .NET separately).

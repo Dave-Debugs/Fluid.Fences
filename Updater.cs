@@ -41,7 +41,8 @@ namespace DesktopFences
             var handler = new SocketsHttpHandler
             {
                 PooledConnectionLifetime = TimeSpan.FromMinutes(15),
-                ConnectTimeout = TimeSpan.FromSeconds(15)
+                ConnectTimeout = TimeSpan.FromSeconds(15),
+                AllowAutoRedirect = false
             };
             var client = new HttpClient(handler);
             client.DefaultRequestHeaders.Add("User-Agent", "FluidFences-Updater");
@@ -62,7 +63,7 @@ namespace DesktopFences
 
         private static async Task<GitHubRelease?> FetchLatestReleaseAsync()
         {
-            var release = await _httpClient.GetFromJsonAsync<GitHubRelease>(LatestReleaseApiUrl);
+            var release = await _httpClient.GetFromJsonAsync(LatestReleaseApiUrl, Core.AppJsonReadContext.Default.GitHubRelease);
             return release is not null && !string.IsNullOrEmpty(release.TagName) ? release : null;
         }
 
@@ -121,8 +122,40 @@ namespace DesktopFences
         {
             if (uri is null || uri.Scheme != Uri.UriSchemeHttps) return false;
             return uri.Host.Equals("github.com", StringComparison.OrdinalIgnoreCase) ||
-                   uri.Host.EndsWith(".github.com", StringComparison.OrdinalIgnoreCase) ||
-                   uri.Host.EndsWith(".githubusercontent.com", StringComparison.OrdinalIgnoreCase);
+                   uri.Host.Equals("objects.githubusercontent.com", StringComparison.OrdinalIgnoreCase) ||
+                   uri.Host.Equals("release-assets.githubusercontent.com", StringComparison.OrdinalIgnoreCase) ||
+                   uri.Host.Equals("codeload.github.com", StringComparison.OrdinalIgnoreCase);
+        }
+
+        private static async Task<HttpResponseMessage?> GetTrustedAsync(
+            string initialUrl,
+            HttpCompletionOption completionOption,
+            CancellationToken ct)
+        {
+            if (!Uri.TryCreate(initialUrl, UriKind.Absolute, out Uri? currentUri) || !IsTrustedDownloadUri(currentUri))
+                return null;
+
+            const int MaxRedirects = 5;
+            for (int hop = 0; hop <= MaxRedirects; hop++)
+            {
+                var response = await _httpClient.GetAsync(currentUri, completionOption, ct);
+                int status = (int)response.StatusCode;
+                if (status is >= 300 and <= 399 && response.Headers.Location is { } location)
+                {
+                    Uri nextUri = location.IsAbsoluteUri ? location : new Uri(currentUri, location);
+                    response.Dispose();
+
+                    if (!IsTrustedDownloadUri(nextUri))
+                        return null;
+
+                    currentUri = nextUri;
+                    continue;
+                }
+
+                return response;
+            }
+
+            return null;
         }
 
         internal static string ParseExpectedHash(string checksumContent, string assetName)
@@ -195,15 +228,15 @@ namespace DesktopFences
                 using var cts = new CancellationTokenSource(TimeSpan.FromMinutes(5));
 
                 string checksumContent;
-                using (var checksumResponse = await _httpClient.GetAsync(checksumUrl, cts.Token))
+                using (var checksumResponse = await GetTrustedAsync(checksumUrl, HttpCompletionOption.ResponseContentRead, cts.Token))
                 {
-                    checksumResponse.EnsureSuccessStatusCode();
-                    if (!IsTrustedDownloadUri(checksumResponse.RequestMessage?.RequestUri))
+                    if (checksumResponse is null)
                     {
                         MessageBox.Show("Security Alert: Untrusted redirect detected while downloading checksum. Aborting update.",
                                         "Security Error", MessageBoxButton.OK, MessageBoxImage.Error);
                         return;
                     }
+                    checksumResponse.EnsureSuccessStatusCode();
                     checksumContent = await checksumResponse.Content.ReadAsStringAsync(cts.Token);
                 }
 
@@ -217,15 +250,15 @@ namespace DesktopFences
                 }
 
                 bool verified = false;
-                using (var response = await _httpClient.GetAsync(installerUrl, HttpCompletionOption.ResponseHeadersRead, cts.Token))
+                using (var response = await GetTrustedAsync(installerUrl, HttpCompletionOption.ResponseHeadersRead, cts.Token))
                 {
-                    response.EnsureSuccessStatusCode();
-                    if (!IsTrustedDownloadUri(response.RequestMessage?.RequestUri))
+                    if (response is null)
                     {
                         MessageBox.Show("Security Alert: Untrusted redirect detected while downloading update. Aborting update.",
                                         "Security Error", MessageBoxButton.OK, MessageBoxImage.Error);
                         return;
                     }
+                    response.EnsureSuccessStatusCode();
 
                     byte[] buffer = ArrayPool<byte>.Shared.Rent(81920);
                     try

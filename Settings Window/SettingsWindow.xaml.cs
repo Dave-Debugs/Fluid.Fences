@@ -25,7 +25,7 @@ namespace DesktopFences
             public override string ToString() => Title;
         }
 
-        private readonly MainWindow? _callingFence;
+        private MainWindow? _callingFence;
         private MainWindow? _currentlySelectedFence;
         private bool _isLoadingFenceData;
         private bool _isColorInitializing;
@@ -298,7 +298,25 @@ namespace DesktopFences
         private void ThemeSwatch_Click(object sender, MouseButtonEventArgs e)
         {
             if (sender is not FrameworkElement fe || fe.Tag is not string id) return;
+
+            var clickedGallery = FindAncestor<ListBox>(fe);
+            if (clickedGallery == DarkThemeGallery && LightThemeGallery is not null)
+                LightThemeGallery.SelectedItem = null;
+            else if (clickedGallery == LightThemeGallery && DarkThemeGallery is not null)
+                DarkThemeGallery.SelectedItem = null;
+
             ApplyThemeById(id);
+        }
+
+        private static T? FindAncestor<T>(DependencyObject child) where T : DependencyObject
+        {
+            var current = VisualTreeHelper.GetParent(child);
+            while (current is not null)
+            {
+                if (current is T match) return match;
+                current = VisualTreeHelper.GetParent(current);
+            }
+            return null;
         }
 
         private async void GenerateTheme_Click(object sender, RoutedEventArgs e)
@@ -884,8 +902,9 @@ namespace DesktopFences
                 {
                     if (window is MainWindow fence && !fence.IsPendingDeletion)
                     {
-                        fence.ShowInTaskbar = showTaskbar;
+                        fence.SetShowInTaskbar(showTaskbar);
                         fence.UpdateGlobalGhostMode(ghostMode);
+                        fence.UpdateRestoreFilesOnDelete(restoreFiles);
                         fence.ApplyTheme(newTheme);
                     }
                 }
@@ -966,6 +985,16 @@ namespace DesktopFences
                 LogError("RestoreLayout", ex);
                 ShowStatus("Could not restore layout snapshot.", StatusKind.Error);
             }
+        }
+
+        internal void RefreshFences(MainWindow? selectFence = null)
+        {
+            if (selectFence is not null)
+                _callingFence = selectFence;
+            else if (_currentlySelectedFence is not null)
+                _callingFence = _currentlySelectedFence;
+
+            LoadAllFences();
         }
 
         private void LoadAllFences()
