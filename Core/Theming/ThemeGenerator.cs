@@ -31,6 +31,7 @@ namespace DesktopFences.Core.Theming
             var (_, seedChroma, hue) = ColorSpace.RgbToLch(seed);
 
             double rawChroma = seedChroma * 0.45;
+            // Near-grayscale wallpapers produce unstable OKLCH hue angles; clamp chroma to zero so neutral wallpapers stay neutral.
             double baseChroma = seedChroma < AchromaticThreshold
                 ? 0.0
                 : Math.Clamp(rawChroma, 0.022, 0.055);

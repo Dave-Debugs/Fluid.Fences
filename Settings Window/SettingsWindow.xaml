@@ -21,6 +21,7 @@
 
     <Window.Resources>
         <local:HexToBrushConverter x:Key="HexToBrush" />
+        <local:ThemeArtworkConverter x:Key="ThemeArtwork" />
 
         <Thickness x:Key="RowGap">0,0,0,16</Thickness>
         <Thickness x:Key="SectionGap">0,28,0,12</Thickness>
@@ -321,44 +322,58 @@
         </Style>
 
         <DataTemplate x:Key="ThemeSwatchTemplate">
-            <Border Width="152" Height="98" Margin="0,0,10,10"
-                    CornerRadius="8" BorderThickness="2" SnapsToDevicePixels="True"
+            <Border Width="192" Height="130" Margin="0,0,12,12"
+                    CornerRadius="10" BorderThickness="2" SnapsToDevicePixels="True"
                     Background="{Binding Colors.Background, Converter={StaticResource HexToBrush}, ConverterParameter=#FF8A8A8A}"
                     BorderBrush="Transparent"
                     Cursor="Hand"
                     Tag="{Binding Id}"
+                    MouseEnter="ThemeSwatch_MouseEnter"
+                    MouseLeave="ThemeSwatch_MouseLeave"
                     MouseLeftButtonUp="ThemeSwatch_Click"
                     MouseRightButtonUp="ThemeSwatch_RightClick"
                     ToolTip="{Binding Description}"
                     AutomationProperties.Name="{Binding Name}">
-                <Grid>
-                    <Grid.RowDefinitions>
-                        <RowDefinition Height="26" />
-                        <RowDefinition Height="*" />
-                    </Grid.RowDefinitions>
+                <Border CornerRadius="8" ClipToBounds="True">
+                    <Grid x:Name="SwatchMediaGrid">
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="*" />
+                            <RowDefinition Height="42" />
+                        </Grid.RowDefinitions>
 
-                    <Border Grid.Row="0" CornerRadius="6,6,0,0"
-                            Background="{Binding Colors.Header, Converter={StaticResource HexToBrush}, ConverterParameter=#FF8A8A8A}">
-                        <TextBlock Text="{Binding Name}" Margin="8,0" VerticalAlignment="Center"
-                                   FontSize="11" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"
-                                   Foreground="{Binding Colors.TextPrimary, Converter={StaticResource HexToBrush}}" />
-                    </Border>
+                        <Image Grid.Row="0" Grid.RowSpan="2"
+                               HorizontalAlignment="Right"
+                               Source="{Binding Converter={StaticResource ThemeArtwork}}"
+                               Stretch="UniformToFill"
+                               RenderOptions.BitmapScalingMode="HighQuality" />
 
-                    <StackPanel Grid.Row="1" Margin="8,6">
-                        <TextBlock Text="Aa  label text" FontSize="10"
-                                   Foreground="{Binding Colors.TextSecondary, Converter={StaticResource HexToBrush}}" />
-                        <StackPanel Orientation="Horizontal" Margin="0,8,0,0">
-                            <Border Width="26" Height="12" CornerRadius="3" Margin="0,0,4,0"
-                                    Background="{Binding Colors.Accent, Converter={StaticResource HexToBrush}}" />
-                            <Border Width="14" Height="12" CornerRadius="3" Margin="0,0,4,0"
-                                    Background="{Binding Colors.Success, Converter={StaticResource HexToBrush}}" />
-                            <Border Width="14" Height="12" CornerRadius="3"
-                                    Background="{Binding Colors.Error, Converter={StaticResource HexToBrush}}" />
-                        </StackPanel>
-                        <TextBlock Text="{Binding Category}" FontSize="9" Margin="0,6,0,0" Opacity="0.7"
-                                   Foreground="{Binding Colors.TextSecondary, Converter={StaticResource HexToBrush}}" />
-                    </StackPanel>
-                </Grid>
+                        <Border Grid.Row="1" Panel.ZIndex="2" Opacity="0.93" Padding="10,5"
+                                Background="{Binding Colors.Header, Converter={StaticResource HexToBrush}, ConverterParameter=#FF8A8A8A}">
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,6,0">
+                                    <TextBlock Text="{Binding Name}" FontSize="11.5" FontWeight="SemiBold"
+                                               TextTrimming="CharacterEllipsis"
+                                               Foreground="{Binding Colors.TextPrimary, Converter={StaticResource HexToBrush}}" />
+                                    <TextBlock Text="{Binding Category}" FontSize="9.5" Opacity="0.82"
+                                               TextTrimming="CharacterEllipsis"
+                                               Foreground="{Binding Colors.TextSecondary, Converter={StaticResource HexToBrush}}" />
+                                </StackPanel>
+                                <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                                    <Border Width="9" Height="9" CornerRadius="4.5" Margin="0,0,3,0"
+                                            Background="{Binding Colors.Primary, Converter={StaticResource HexToBrush}}" />
+                                    <Border Width="9" Height="9" CornerRadius="4.5" Margin="0,0,3,0"
+                                            Background="{Binding Colors.Accent, Converter={StaticResource HexToBrush}}" />
+                                    <Border Width="9" Height="9" CornerRadius="4.5"
+                                            Background="{Binding Colors.Secondary, Converter={StaticResource HexToBrush}}" />
+                                </StackPanel>
+                            </Grid>
+                        </Border>
+                    </Grid>
+                </Border>
             </Border>
         </DataTemplate>
     </Window.Resources>
@@ -540,6 +555,36 @@
                             <Border Style="{StaticResource SettingsRow}">
                                 <ui:ToggleSwitch x:Name="PauseMediaToggle" Content="Pause background video while a fence is rolled up" />
                             </Border>
+                            <Border Style="{StaticResource SettingsRow}">
+                                <StackPanel>
+                                    <ui:ToggleSwitch x:Name="LockFencesToggle" Content="Lock fence positions and sizes" />
+                                    <TextBlock Style="{StaticResource FieldLabel}" Margin="0,6,0,0" TextWrapping="Wrap"
+                                               Text="Prevents accidentally moving, resizing, or merging fences. Rolling up and switching tabs still work." />
+                                </StackPanel>
+                            </Border>
+                            <Border Style="{StaticResource SettingsRow}">
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,16,0">
+                                        <TextBlock Text="Default fence title alignment" FontWeight="SemiBold" />
+                                        <TextBlock Style="{StaticResource FieldLabel}" Margin="0,4,0,0" TextWrapping="Wrap"
+                                                   Text="Used for newly created fences, or apply to all existing fences right away." />
+                                    </StackPanel>
+                                    <ComboBox x:Name="DefaultTitleAlignmentDropdown" Grid.Column="1" Width="130" VerticalAlignment="Center"
+                                              AutomationProperties.Name="Default fence title alignment">
+                                        <ComboBoxItem Content="Left" Tag="Left" />
+                                        <ComboBoxItem Content="Center" Tag="Center" />
+                                        <ComboBoxItem Content="Right" Tag="Right" />
+                                    </ComboBox>
+                                    <ui:Button x:Name="ApplyTitleAlignmentAllButton" Grid.Column="2" Margin="8,0,0,0" Padding="14,6"
+                                               VerticalAlignment="Center" Content="Apply to all"
+                                               Click="ApplyTitleAlignmentAll_Click" />
+                                </Grid>
+                            </Border>
 
                             <TextBlock Style="{StaticResource SectionHeader}" Text="Layout snapshots" />
                             <Border Style="{StaticResource CardPanel}">
@@ -600,8 +645,25 @@
                                         <Border Style="{StaticResource CardPanel}">
                                             <StackPanel>
                                                 <TextBlock Text="Identity" FontWeight="SemiBold" Margin="0,0,0,12" />
-                                                <TextBlock Style="{StaticResource FieldLabel}" Text="Fence name" />
-                                                <ui:TextBox x:Name="TitleInput" AutomationProperties.Name="Fence title" Margin="0,0,0,16" />
+                                                <Grid Margin="0,0,0,16">
+                                                    <Grid.ColumnDefinitions>
+                                                        <ColumnDefinition Width="*" />
+                                                        <ColumnDefinition Width="16" />
+                                                        <ColumnDefinition Width="150" />
+                                                    </Grid.ColumnDefinitions>
+                                                    <StackPanel Grid.Column="0">
+                                                        <TextBlock Style="{StaticResource FieldLabel}" Text="Fence name" />
+                                                        <ui:TextBox x:Name="TitleInput" AutomationProperties.Name="Fence title" />
+                                                    </StackPanel>
+                                                    <StackPanel Grid.Column="2">
+                                                        <TextBlock Style="{StaticResource FieldLabel}" Text="Title alignment" />
+                                                        <ComboBox x:Name="TitleAlignmentDropdown" AutomationProperties.Name="Title alignment for this fence">
+                                                            <ComboBoxItem Content="Left" Tag="Left" />
+                                                            <ComboBoxItem Content="Center" Tag="Center" />
+                                                            <ComboBoxItem Content="Right" Tag="Right" />
+                                                        </ComboBox>
+                                                    </StackPanel>
+                                                </Grid>
 
                                                 <Grid>
                                                     <Grid.ColumnDefinitions>
@@ -949,6 +1011,9 @@
                             <TextBlock Style="{StaticResource SectionHeader}" Text="Motion" />
                             <Border Style="{StaticResource CardPanel}" Margin="0,0,0,24">
                                 <StackPanel>
+                                    <ui:ToggleSwitch x:Name="ThemeMotionToggle"
+                                                     Content="Animate theme backgrounds (turn off to display static artwork)"
+                                                     Margin="0,0,0,12" />
                                     <TextBlock Style="{StaticResource FieldLabel}" Text="Roll-up animation" />
                                     <ComboBox x:Name="AnimationDropdown" AutomationProperties.Name="Roll-up animation" Width="220" HorizontalAlignment="Left">
                                         <ComboBoxItem Content="Smooth" />

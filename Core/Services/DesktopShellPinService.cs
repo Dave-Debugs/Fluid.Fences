@@ -25,6 +25,7 @@ namespace DesktopFences.Core.Services
                 return progman;
             }
 
+            // Wallpaper slideshows and Win11 24H2 reparent SHELLDLL_DefView under a sibling WorkerW instead of Progman.
             IntPtr workerW = IntPtr.Zero;
             while ((workerW = NativeMethods.FindWindowEx(IntPtr.Zero, workerW, "WorkerW", null)) != IntPtr.Zero)
             {
@@ -103,6 +104,7 @@ namespace DesktopFences.Core.Services
                 NativeMethods.SetWindowLongPtr(hwnd, NativeMethods.GWL_STYLE, new IntPtr(cleanedStyle));
             }
 
+            // Keep Aero Peek (Win+,) from turning pinned fences into hollow glass outlines.
             int excludeFromPeek = 1;
             _ = NativeMethods.DwmSetWindowAttribute(
                 hwnd,
@@ -110,6 +112,7 @@ namespace DesktopFences.Core.Services
                 ref excludeFromPeek,
                 sizeof(int));
 
+            // Owning the fence to the desktop host keeps it visible across Win+D without forcing Topmost over normal apps.
             IntPtr desktopHost = FindDesktopShellHost();
             if (desktopHost != IntPtr.Zero && desktopHost != hwnd)
             {

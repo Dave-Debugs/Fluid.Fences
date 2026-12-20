@@ -301,12 +301,12 @@ public class SecurityAndAssetsTests
     [Fact]
     public void AppJsonContexts_RoundTripAllPersistedModels()
     {
-        var global = new GlobalConfig { ShowTaskbarIcon = false, ThemeId = "obsidian-prism" };
+        var global = new GlobalConfig { ShowTaskbarIcon = false, ThemeId = "dichroic-obsidian" };
         string globalJson = JsonSerializer.Serialize(global, AppJsonWriteContext.Default.GlobalConfig);
         var globalBack = JsonSerializer.Deserialize(globalJson, AppJsonReadContext.Default.GlobalConfig);
         globalBack.Should().NotBeNull();
         globalBack!.ShowTaskbarIcon.Should().BeFalse();
-        globalBack.ThemeId.Should().Be("obsidian-prism");
+        globalBack.ThemeId.Should().Be("dichroic-obsidian");
 
         var fence = new FenceData { Title = "Work", Left = 120, Top = 80 };
         fence.Tabs.Add(new FenceTab { Title = "Docs", Files = [@"C:\Temp\a.txt"] });
@@ -408,5 +408,218 @@ public class SecurityAndAssetsTests
         DesktopShellPinService.SelectInsertAfterAboveDesktop(
             fence1, desktop, h => cyclicPrev.GetValueOrDefault(h), fences.Contains, maxWalk: 16)
             .Should().Be(IntPtr.Zero);
+    }
+
+    [Fact]
+    public void FlagshipNewThemes_HaveArtworkLoopsAndPassContrastAudit()
+    {
+        ThemeCatalog.Reload();
+        string[] flagshipIds =
+        [
+            "kintsugi-noir",
+            "abyssal-biolume",
+            "dichroic-obsidian",
+            "kyoto-rain",
+            "alabaster-caustics",
+            "sumi-mist",
+            "celestial-astrolabe",
+            "volcanic-basalt",
+            "emerald-conservatory",
+            "liquid-mercury",
+            "velvet-amethyst",
+            "synth-monolith",
+            "sunlit-limestone",
+            "aurora-fjord",
+            "horology-brass",
+            "crimson-lacquer",
+            "lofi-neon-window",
+            "deep-reef-kelp",
+            "solar-corona",
+            "cyber-terrarium",
+            "prismatic-caustics",
+            "ember-hearth",
+            "snowy-pine-cabin",
+            "sakura-porcelain",
+            "nordic-glacier",
+            "iridescent-opal",
+            "kyoto-matcha",
+            "desert-dune-mirage",
+            "rose-quartz-silk",
+            "onsen-moonlight",
+            "bonsai-fireflies",
+            "glacial-lava",
+            "amethyst-geode",
+            "nixie-chronograph",
+            "bioluminescent-mangrove",
+            "celadon-incense",
+            "champagne-travertine"
+        ];
+
+        string loopsDir = Path.Combine(AppContext.BaseDirectory, "Assets", "Loops");
+        foreach (string id in flagshipIds)
+        {
+            var theme = ThemeCatalog.Get(id);
+            theme.Id.Should().Be(id);
+            theme.IsBuiltIn.Should().BeTrue();
+            theme.IsFeatured.Should().BeTrue();
+            theme.SurfaceStyle.Should().NotBeNullOrWhiteSpace();
+            theme.Collection.Should().NotBeNullOrWhiteSpace();
+            theme.DefaultMediaOpacity.Should().BeGreaterThan(0);
+
+            string? artworkPath = ThemeCatalog.ResolveArtworkPath(theme);
+            artworkPath.Should().NotBeNullOrWhiteSpace();
+            File.Exists(artworkPath!).Should().BeTrue();
+
+            File.Exists(Path.Combine(loopsDir, theme.LoopFile!)).Should().BeTrue();
+
+            ThemeEngine.AuditContrast(theme).Should().BeEmpty();
+        }
+    }
+
+    [Fact]
+    public void GlobalConfig_EnableThemeMotion_RoundTripsThroughAppJsonContext()
+    {
+        var cfg = new DesktopFences.GlobalConfig { EnableThemeMotion = false, ThemeId = "kintsugi-noir" };
+        string json = JsonSerializer.Serialize(cfg, AppJsonWriteContext.Default.GlobalConfig);
+        var back = JsonSerializer.Deserialize(json, AppJsonReadContext.Default.GlobalConfig);
+        back.Should().NotBeNull();
+        back!.EnableThemeMotion.Should().BeFalse();
+        back.ThemeId.Should().Be("kintsugi-noir");
+    }
+
+    [Fact]
+    public void ThemeCatalog_Clone_PreservesNewVisualMetadata()
+    {
+        var original = new ThemeDefinition
+        {
+            Id = "sample-flagship",
+            Name = "Sample Flagship",
+            ArtworkFile = "sample.jpg",
+            LoopFile = "sample.mp4",
+            SurfaceStyle = "LiquidGlass",
+            Collection = "Liquid Glass",
+            IsFeatured = true,
+            DefaultMediaOpacity = 0.72
+        };
+
+        var cloned = ThemeCatalog.Clone(original);
+        cloned.ArtworkFile.Should().Be("sample.jpg");
+        cloned.SurfaceStyle.Should().Be("LiquidGlass");
+        cloned.Collection.Should().Be("Liquid Glass");
+        cloned.IsFeatured.Should().BeTrue();
+        cloned.DefaultMediaOpacity.Should().Be(0.72);
+    }
+
+    [Fact]
+    public void ThemeEngine_UpdateTransitionBrush_HandlesFrozenAndMutableBrushesSafely()
+    {
+        var dict = new System.Windows.ResourceDictionary();
+        Color next = Color.FromRgb(0x38, 0xF2, 0xE6);
+
+        var mutable = new SolidColorBrush(Color.FromRgb(0x10, 0x20, 0x30));
+        dict["MutableKey"] = mutable;
+        ThemeEngine.UpdateTransitionBrush(dict, "MutableKey", mutable, next);
+        mutable.Color.Should().Be(next);
+        ReferenceEquals(dict["MutableKey"], mutable).Should().BeTrue();
+
+        var frozen = new SolidColorBrush(Color.FromRgb(0x10, 0x20, 0x30));
+        frozen.Freeze();
+        dict["FrozenKey"] = frozen;
+        ThemeEngine.UpdateTransitionBrush(dict, "FrozenKey", frozen, next);
+
+        var replaced = dict["FrozenKey"] as SolidColorBrush;
+        replaced.Should().NotBeNull();
+        replaced!.Color.Should().Be(next);
+        replaced.IsFrozen.Should().BeTrue();
+        ReferenceEquals(replaced, frozen).Should().BeFalse();
+    }
+
+    [Fact]
+    public void ThemeCatalog_ResolveLoopPath_ResolvesAll37BuiltinsAndHandlesNull()
+    {
+        ThemeCatalog.Reload();
+        ThemeCatalog.ResolveLoopPath(null).Should().BeNull();
+
+        var builtins = ThemeCatalog.Themes.Where(t => t.IsBuiltIn).ToList();
+        builtins.Count.Should().Be(37);
+
+        foreach (var theme in builtins)
+        {
+            string? loopPath = ThemeCatalog.ResolveLoopPath(theme);
+            loopPath.Should().NotBeNullOrWhiteSpace($"built-in theme '{theme.Id}' should resolve a loop");
+            File.Exists(loopPath!).Should().BeTrue($"resolved loop for '{theme.Id}' must exist on disk");
+
+            string? artworkPath = ThemeCatalog.ResolveArtworkPath(theme);
+            artworkPath.Should().NotBeNullOrWhiteSpace($"built-in theme '{theme.Id}' should resolve artwork");
+            File.Exists(artworkPath!).Should().BeTrue($"resolved artwork for '{theme.Id}' must exist on disk");
+        }
+    }
+
+    [Fact]
+    public void ThemeCatalog_Reload_PurgesStaleRetiredBuiltinCopiesFromUserThemeFolder()
+    {
+        string userFolder = ThemeCatalog.UserThemeFolder;
+        Directory.CreateDirectory(userFolder);
+
+        string retiredPath = Path.Combine(userFolder, "cyber-lotus.json");
+        string customPath = Path.Combine(userFolder, "my-custom-keep.json");
+
+        try
+        {
+            File.WriteAllText(retiredPath, """{"schema":1,"id":"cyber-lotus","name":"Cyber Lotus"}""");
+            File.WriteAllText(customPath, """{"schema":1,"id":"my-custom-keep","name":"My Custom Keep"}""");
+
+            ThemeCatalog.Reload();
+
+            ThemeCatalog.Exists("cyber-lotus").Should().BeFalse();
+            File.Exists(retiredPath).Should().BeFalse();
+            ThemeCatalog.Exists("my-custom-keep").Should().BeTrue();
+        }
+        finally
+        {
+            try { if (File.Exists(retiredPath)) File.Delete(retiredPath); } catch { }
+            try { if (File.Exists(customPath)) File.Delete(customPath); } catch { }
+            ThemeCatalog.Reload();
+        }
+    }
+
+    [Fact]
+    public async Task ThemeCatalog_ImportJson_WithRetiredBuiltinId_AssignsUniqueSuffixAndSurvivesReload()
+    {
+        ThemeCatalog.Reload();
+        string tempJson = Path.Combine(Path.GetTempPath(), $"retired_import_{Guid.NewGuid():N}.json");
+        ThemeDefinition? imported = null;
+        try
+        {
+            await File.WriteAllTextAsync(tempJson, """{"schema":1,"id":"cyber-lotus","name":"Cyber Lotus"}""");
+            imported = await ThemeCatalog.ImportAsync(tempJson);
+            imported.Should().NotBeNull();
+            imported!.Id.Should().Be("cyber-lotus-2");
+
+            ThemeCatalog.Reload();
+            ThemeCatalog.Exists(imported.Id).Should().BeTrue();
+        }
+        finally
+        {
+            if (imported is not null) ThemeCatalog.Delete(imported.Id);
+            if (File.Exists(tempJson)) File.Delete(tempJson);
+        }
+    }
+
+    [Fact]
+    public void ThemeMigration_ResolveThemeId_MapsRetired242ThemeToDefault()
+    {
+        ThemeCatalog.Reload();
+        ThemeMigration.ResolveThemeId(new GlobalConfig { ThemeId = "obsidian-prism" })
+            .Should().Be(ThemeCatalog.Default.Id);
+        ThemeMigration.ResolveThemeId(new GlobalConfig { ThemeId = "cyber-lotus" })
+            .Should().Be(ThemeCatalog.Default.Id);
+        ThemeCatalog.Default.Id.Should().Be("dichroic-obsidian");
+    }
+
+    [Fact]
+    public void Updater_CurrentVersion_Reflects250Release()
+    {
+        DesktopFences.Updater.CurrentVersion.Should().StartWith("2.5.0");
     }
 }

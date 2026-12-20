@@ -12,6 +12,9 @@ namespace DesktopFences
         [JsonPropertyName("RestoreFilesOnDelete")] public bool RestoreFilesOnDelete { get; set; } = true;
         [JsonPropertyName("EnableGhostMode")] public bool EnableGhostMode { get; set; } = false;
         [JsonPropertyName("PauseMediaOnRollup")] public bool PauseMediaOnRollup { get; set; } = true;
+        [JsonPropertyName("EnableThemeMotion")] public bool EnableThemeMotion { get; set; } = true;
+        [JsonPropertyName("LockFences")] public bool LockFences { get; set; } = false;
+        [JsonPropertyName("DefaultTitleAlignment")] public string DefaultTitleAlignment { get; set; } = Core.FenceTitleAlignment.Left;
 
         [JsonPropertyName("ThemeId")] public string? ThemeId { get; set; }
 
@@ -90,6 +93,7 @@ namespace DesktopFences
         [JsonPropertyName("GhostModeOverride")] public int GhostModeOverride { get; set; } = 0;
 
         [JsonPropertyName("Title")] public string Title { get; set; } = "Fluid Fence";
+        [JsonPropertyName("TitleAlignment")] public string TitleAlignment { get; set; } = Core.FenceTitleAlignment.Left;
         [JsonPropertyName("SortMethod")] public string SortMethod { get; set; } = "None";
         [JsonPropertyName("AutoSortExtensions")] public string AutoSortExtensions { get; set; } = "";
         [JsonPropertyName("IsPortal")] public bool IsPortal { get; set; } = false;

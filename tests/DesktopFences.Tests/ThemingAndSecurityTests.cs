@@ -242,7 +242,7 @@ public class ThemingAndSecurityTests
         await ConfigStore.UpdateAsync(c =>
         {
             c.ShowTaskbarIcon = false;
-            c.ThemeId = "obsidian-prism";
+            c.ThemeId = "dichroic-obsidian";
         });
         try
         {
@@ -256,7 +256,7 @@ public class ThemingAndSecurityTests
             var current = await ConfigStore.ReadAsync();
             current.Should().NotBeNull();
             current.ShowTaskbarIcon.Should().BeFalse();
-            current.ThemeId.Should().Be("obsidian-prism");
+            current.ThemeId.Should().Be("dichroic-obsidian");
             File.Exists(ConfigStore.Path).Should().BeTrue();
         }
         finally
@@ -482,5 +482,150 @@ public class ThemingAndSecurityTests
             try { File.Delete(bak); } catch { }
         }
         await ConfigStore.UpdateAsync(c => c.EnableGhostMode = false);
+    }
+
+    [Fact]
+    public void BackgroundMediaLayout_WideShortFenceRightWeighted_AnchorsRightWithLeftFeather()
+    {
+        var placement = BackgroundMediaLayout.Compute(
+            hostWidth: 950,
+            hostHeight: 289,
+            insetTop: 35,
+            insetBottom: 0,
+            insetLeft: 0,
+            insetRight: 0,
+            mediaWidth: 960,
+            mediaHeight: 540,
+            MediaHorizontalAnchor.Right);
+
+        double expectedWidth = 254.0 * (960.0 / 540.0);
+        placement.Stretch.Should().Be(Stretch.Uniform);
+        placement.Top.Should().Be(35);
+        placement.Height.Should().BeApproximately(254.0, 0.01);
+        placement.Width.Should().BeApproximately(expectedWidth, 0.01);
+        (placement.Left + placement.Width).Should().BeApproximately(950.0, 0.01);
+        placement.Left.Should().BeGreaterThan(0);
+        placement.FeatherMode.Should().Be(MediaFeatherMode.Left);
+        placement.FeatherFraction.Should().BeGreaterThan(0.03);
+    }
+
+    [Fact]
+    public void BackgroundMediaLayout_TallSquareFence_FitsFullWidthWithTopFeatherAndNoCrop()
+    {
+        var placement = BackgroundMediaLayout.Compute(
+            hostWidth: 950,
+            hostHeight: 750,
+            insetTop: 35,
+            insetBottom: 0,
+            insetLeft: 0,
+            insetRight: 0,
+            mediaWidth: 960,
+            mediaHeight: 540,
+            MediaHorizontalAnchor.Right);
+
+        double expectedHeight = 950.0 * (540.0 / 960.0);
+        placement.Stretch.Should().Be(Stretch.Uniform);
+        placement.Left.Should().Be(0);
+        placement.Width.Should().BeApproximately(950.0, 0.01);
+        placement.Height.Should().BeApproximately(expectedHeight, 0.01);
+        (placement.Top + placement.Height).Should().BeApproximately(750.0, 0.01);
+        placement.Top.Should().BeGreaterThan(35.0);
+        placement.FeatherMode.Should().Be(MediaFeatherMode.Top);
+        placement.FeatherFraction.Should().BeGreaterThan(0.03);
+    }
+
+    [Fact]
+    public void BackgroundMediaLayout_WideShortFenceCentered_CentersWithHorizontalBothFeather()
+    {
+        var placement = BackgroundMediaLayout.Compute(
+            hostWidth: 950,
+            hostHeight: 289,
+            insetTop: 35,
+            insetBottom: 0,
+            insetLeft: 0,
+            insetRight: 0,
+            mediaWidth: 960,
+            mediaHeight: 540,
+            MediaHorizontalAnchor.Center);
+
+        placement.Stretch.Should().Be(Stretch.Uniform);
+        placement.Left.Should().BeGreaterThan(0);
+        (placement.Left + placement.Width).Should().BeLessThan(950.0);
+        placement.FeatherMode.Should().Be(MediaFeatherMode.HorizontalBoth);
+        placement.FeatherFraction.Should().BeGreaterThan(0.02);
+    }
+
+    [Fact]
+    public void BackgroundMediaLayout_SquareClassicShader_FillsHostWithoutFeather()
+    {
+        var placement = BackgroundMediaLayout.Compute(
+            hostWidth: 950,
+            hostHeight: 289,
+            insetTop: 35,
+            insetBottom: 0,
+            insetLeft: 0,
+            insetRight: 0,
+            mediaWidth: 512,
+            mediaHeight: 512,
+            MediaHorizontalAnchor.Right);
+
+        placement.Stretch.Should().Be(Stretch.Fill);
+        placement.Left.Should().Be(0);
+        placement.Top.Should().Be(0);
+        placement.Width.Should().Be(950);
+        placement.Height.Should().Be(289);
+        placement.FeatherMode.Should().Be(MediaFeatherMode.None);
+        placement.FeatherFraction.Should().Be(0);
+    }
+
+    [Fact]
+    public void BackgroundMediaLayout_RolledUpFence_ReturnsZeroSizeSafely()
+    {
+        var placement = BackgroundMediaLayout.Compute(
+            hostWidth: 950,
+            hostHeight: 35,
+            insetTop: 35,
+            insetBottom: 0,
+            insetLeft: 0,
+            insetRight: 0,
+            mediaWidth: 960,
+            mediaHeight: 540,
+            MediaHorizontalAnchor.Right);
+
+        placement.Width.Should().Be(0);
+        placement.Height.Should().Be(0);
+        placement.FeatherMode.Should().Be(MediaFeatherMode.None);
+    }
+
+    [Theory]
+    [InlineData(@"C:\Themes\synth-monolith.mp4", @"C:\Themes\synth-monolith.jpg", MediaHorizontalAnchor.Right)]
+    [InlineData(@"C:\Themes\velvet-amethyst.mp4", "", MediaHorizontalAnchor.Right)]
+    [InlineData(@"C:\Themes\kyoto-rain.mp4", @"C:\Themes\kyoto-rain.jpg", MediaHorizontalAnchor.Center)]
+    [InlineData("", @"C:\Themes\sumi-mist.jpg", MediaHorizontalAnchor.Center)]
+    [InlineData(@"C:\Custom\my-video.mp4", "", MediaHorizontalAnchor.Center)]
+    public void BackgroundMediaLayout_ResolveHorizontalAnchor_MatchesExpectedComposition(
+        string mediaPath,
+        string artworkPath,
+        MediaHorizontalAnchor expected)
+    {
+        BackgroundMediaLayout.ResolveHorizontalAnchor(mediaPath, artworkPath).Should().Be(expected);
+    }
+
+    [Theory]
+    [InlineData(MediaFeatherMode.Left)]
+    [InlineData(MediaFeatherMode.HorizontalBoth)]
+    [InlineData(MediaFeatherMode.Top)]
+    public void BackgroundMediaLayout_CreateFeatherMask_ReturnsFrozenLinearGradient(MediaFeatherMode mode)
+    {
+        var brush = BackgroundMediaLayout.CreateFeatherMask(mode, 0.14);
+        brush.Should().BeOfType<LinearGradientBrush>();
+        brush!.IsFrozen.Should().BeTrue();
+    }
+
+    [Fact]
+    public void BackgroundMediaLayout_CreateFeatherMask_ReturnsNullWhenNone()
+    {
+        BackgroundMediaLayout.CreateFeatherMask(MediaFeatherMode.None, 0.14).Should().BeNull();
+        BackgroundMediaLayout.CreateFeatherMask(MediaFeatherMode.Left, 0.0).Should().BeNull();
     }
 }

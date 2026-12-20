@@ -4,10 +4,20 @@
 
 **Fluid Fences** is a fast, lightweight, open-source desktop organizer for Windows 10 and 11. It lets you group your desktop shortcuts, files, and folders into sleek, translucent glass containers ("fences") that stay right on your wallpaper.
 
-![Version](https://img.shields.io/badge/version-2.4.2-blue.svg)
+![Version](https://img.shields.io/badge/version-2.5.0-blue.svg)
 ![License](https://img.shields.io/badge/license-GPLv3-blue.svg)
 ![Platform](https://img.shields.io/badge/platform-Windows%2010%20%7C%2011%20(64--bit)-0078D6)
 ![WCAG AAA](https://img.shields.io/badge/accessibility-100%25%20WCAG%20AAA-brightgreen.svg)
+
+---
+
+## What's New in v2.5.0
+
+- **37 Widescreen 16:9 Animated Themes**: Replaced the older procedural loops with 37 dark and light 16:9 animated scenes (including Dichroic Obsidian, Crimson Lacquer, Celestial Astrolabe, Onsen Moonlight, Glacial Lava, Bonsai Fireflies, Sakura Porcelain, Aurora Fjord, and Champagne Travertine), each paired with static artwork, custom surface rim styles (Liquid Glass, Lacquer, Porcelain, Obsidian, Prism), and WCAG-checked palettes.
+- **Uncropped Responsive Video Scaling (`BackgroundMediaLayout`)**: Widescreen background animations and custom `.mp4` loops scale proportionally inside any fence size or aspect ratio (wide, tall, square, or edge-docked) with feathered edge blending so subjects never get sliced off.
+- **Live Hover Previews in Settings**: Hover over any theme card in `Settings -> Themes` to preview its animated video loop right inside the gallery before applying it.
+- **Lock Fences**: Lock fence positions, resize edges, `Ctrl + Arrow` edge snapping, and header merging from the system tray menu, any fence menu, or `Settings -> General` while keeping roll-up and tab switching active.
+- **Fence Title Alignment (`Left` / `Center` / `Right`)**: Align fence titles per fence via `View -> Title Alignment` or `Settings -> Fences`, or set a default alignment and apply it across all fences in one click.
 
 ---
 
@@ -55,7 +65,9 @@
 | **Smart Auto-Organize** | Pulls loose files off your desktop and neatly sorts them into separate fences based on file type (or your own custom file extension rules). |
 | **Tabbed Fences** | Add multiple tabs to a single fence to group projects together. Drag a tab out to turn it into its own fence, or drop one fence onto another to merge them. |
 | **Folder Portals** | Mirror any folder on your PC (like *Downloads* or *Projects*) directly on your desktop without moving the original files. |
-| **30 Themes + Motion Loops** | Pick from 30 built-in dark and light themes with optional animated background loops and adjustable opacity. |
+| **37 Themes + Motion Loops** | Pick from 37 built-in 16:9 dark and light animated themes with hover previews, custom `.mp4` / Wallpaper Engine loop support, and adjustable opacity. |
+| **Title Alignment** | Align each fence title Left, Center, or Right from `View -> Title Alignment` or Settings, or set a default for all fences. |
+| **Lock Fences** | Lock fence positions, resize handles, and header merging from the tray menu, any fence menu, or Settings while keeping roll-up and tab switching active. |
 | **Auto-Match Wallpaper** | Automatically tints your fences to match your desktop wallpaper, and updates when your wallpaper changes. |
 | **Ghost Mode & Roll-Up** | Keep fences invisible until you hover over them (**Ghost Mode**), or double-click any fence's title bar to roll it up into a compact strip. |
 | **Zen Mode (`Ctrl+Alt+Z`)** | Instantly hide or show all fences on your desktop with a single keyboard shortcut. |
@@ -83,22 +95,24 @@ Fluid Fences lives quietly in your **Windows System Tray** (bottom-right corner 
 - **Create a Fence**: Right-click the tray icon -> **Create New Fence** (or use a fence's `Menu -> Create New` option).
 - **Add Files**: Drag and drop any file, folder, or shortcut straight into a fence.
 - **Rename Anything**:
-  - **Fence Title**: Double-click the fence header text (or right-click -> **Rename Fence**).
+  - **Fence Title**: Single-click the fence title text (or edit it in Settings -> Fences).
   - **Tab Title**: Double-click the tab name.
   - **Item Name**: Single-click an icon's text label (or right-click the icon -> **Rename**).
 - **Roll Up / Unroll**: Double-click a fence's empty header bar to collapse it into a thin title bar.
 - **Dock to Screen Edges**: Drag a fence to the edge of your monitor (or press `Ctrl + Arrow Keys`) to snap it cleanly.
+- **Lock Fences**: Toggle **Lock Fences** from the tray menu, a fence menu, or Settings -> General to prevent accidental moves, resizes, or merges.
+- **Align Titles**: Right-click a fence header and open `View -> Title Alignment` to pick **Left**, **Center**, or **Right** (or apply it to all fences at once).
 
 ### 3. Tabs, Merging & Folder Portals
-- **Add a Tab**: Click the **`+`** button on a fence's header or select `Menu -> Create New -> New Tab Inside This Fence`.
+- **Add a Tab**: Click the **`+`** button on a fence's tab bar (or press `Ctrl + T`, or use `Menu -> Create New -> New Tab Inside This Fence`).
 - **Separate a Tab**: Drag any tab off the tab bar and drop it onto your desktop to turn it into a standalone fence.
-- **Merge Two Fences**: Hold **Shift** while dragging one fence over another until it highlights, then release to combine them into tabs.
+- **Merge Two Fences**: Drag one fence's header onto another fence until it highlights, then release to combine them into tabs.
 - **Create a Folder Portal**: Right-click the tray icon -> **Create Folder Portal...** and pick any folder on your computer to view and manage its contents live on your desktop.
 
 ### 4. Change Themes & Colors
 1. Double-click the **Fluid Fences tray icon** to open **Settings**.
-2. Go to the **Themes** tab to browse all 30 built-in **Dark** and **Light** themes, or click **Generate from Wallpaper** to create a theme from your current desktop background.
-3. Want one specific fence to stand out? Go to **Customize Fence** to give an individual fence its own custom color, opacity, or **Auto-Match Wallpaper** tint.
+2. Go to the **Themes** tab to browse all 37 built-in **Dark** and **Light** themes (hover any card to preview its video loop), or click **Generate from desktop** to build a theme from your current wallpaper.
+3. Want one specific fence to stand out? Go to **Fences** to give an individual fence its own custom color, opacity, or **Auto-match wallpaper colour** tint.
 
 ---
 
@@ -106,13 +120,14 @@ Fluid Fences lives quietly in your **Windows System Tray** (bottom-right corner 
 
 | Shortcut / Action | Result |
 | :--- | :--- |
-| **`Win + D`** *(Show Desktop)* | Fences remain visible on the desktop (use **`Ctrl + Alt + Z`** for Zen Mode when you want to hide all fences) |
+| **`Win + D`** *(Show Desktop)* | Fences stay visible on the desktop (use **`Ctrl + Alt + Z`** for Zen Mode when you want to hide all fences) |
 | **`Ctrl + Alt + Z`** *(or `Ctrl + Shift + Z`)* | Toggle **Zen Mode** (hide/show all fences) |
-| **Double-click empty desktop** | Toggle **Zen Mode** *(can be enabled/disabled in Settings)* |
+| **`Ctrl + F`** | Search inside the focused fence |
+| **`Ctrl + T`** | Create a new tab in the focused fence |
+| **`F10`** | Open the fence menu |
 | **Double-click fence header** | Roll up or unroll the fence |
 | **`Ctrl + Arrow Keys`** | Snap the active fence to the top, bottom, left, or right edge of your screen |
-| **`Shift + Drag` fence onto another fence** | Merge the dragged fence into the target fence as new tabs |
-| **`Ctrl + C` / `Ctrl + V`** | Copy selected files in a fence / Paste files from clipboard into a fence |
+| **Drag fence header onto another fence** | Merge the dragged fence into the target fence as new tabs |
 | **`F2`** | Rename the selected item |
 | **`Delete`** | Remove selected items from the fence |
 
@@ -120,7 +135,7 @@ Fluid Fences lives quietly in your **Windows System Tray** (bottom-right corner 
 
 ## Installation
 
-1. Download the latest **`FluidFences-2.4.2-Setup.exe`** installer from the [Releases page](https://github.com/Dave-Debugs/Fluid.Fences/releases).
+1. Download the latest **`FluidFences-2.5.0-Setup.exe`** installer from the [Releases page](https://github.com/Dave-Debugs/Fluid.Fences/releases).
 2. Run the installer and launch **Fluid Fences**.
 
 - **No extra downloads needed**: The installer is 100% self-contained (you do not need to install .NET separately).

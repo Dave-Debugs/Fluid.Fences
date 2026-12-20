@@ -14,7 +14,8 @@ namespace DesktopFences.Core.Theming
                 if (!string.IsNullOrWhiteSpace(config?.ThemeId))
                 {
                     if (string.Equals(config!.ThemeId, "fluid-glass", StringComparison.OrdinalIgnoreCase) ||
-                        string.Equals(config.ThemeId, "Fluid Glass (Default)", StringComparison.OrdinalIgnoreCase))
+                        string.Equals(config.ThemeId, "Fluid Glass (Default)", StringComparison.OrdinalIgnoreCase) ||
+                        ThemeCatalog.RetiredBuiltinIds.Contains(config.ThemeId))
                         return ThemeCatalog.Default.Id;
                     return config.ThemeId!;
                 }

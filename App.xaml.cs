@@ -33,11 +33,15 @@ namespace DesktopFences
         private const long MaxLogFileBytes = 2 * 1024 * 1024;
 
         private NotifyIcon? _trayIcon;
+        private ToolStripMenuItem? _trayLockFencesItem;
         private bool _isZenModeActive;
         private bool _isSyncingDesktopFences;
         private CancellationTokenSource? _displayChangeCts;
 
         public static bool PauseMediaOnRollup { get; set; } = true;
+        public static bool EnableThemeMotion { get; set; } = true;
+        public static bool LockFences { get; set; }
+        public static string DefaultTitleAlignment { get; set; } = Core.FenceTitleAlignment.Left;
 
         public static string ConfigFolder { get; } =
             Environment.GetEnvironmentVariable("FLUIDFENCES_CONFIG_DIR") is { Length: > 0 } customDir
@@ -308,7 +312,7 @@ namespace DesktopFences
             catch (Exception ex) { LogError("SurfaceFromSecondLaunch", ex); }
         }
 
-        public static string ActiveThemeId { get; set; } = "obsidian-prism";
+        public static string ActiveThemeId { get; set; } = "dichroic-obsidian";
 
         private static void InitialiseTheming()
         {
@@ -324,10 +328,11 @@ namespace DesktopFences
                 if (needsMigration) Core.Theming.ThemeMigration.BackupConfigOnce(configPath);
 
                 string themeId = Core.Theming.ThemeMigration.ResolveThemeId(config);
+                var resolvedTheme = Core.Theming.ThemeCatalog.Get(themeId);
 
-                ActiveThemeId = themeId;
+                ActiveThemeId = resolvedTheme.Id;
 
-                Core.Theming.ThemeEngine.Apply(Core.Theming.ThemeCatalog.Get(themeId), animate: false);
+                Core.Theming.ThemeEngine.Apply(resolvedTheme, animate: false);
 
                 Core.Theming.ThemeLog.Info("Startup",
                     $"catalog={Core.Theming.ThemeCatalog.Themes.Count} themes, " +
@@ -338,10 +343,27 @@ namespace DesktopFences
                 if (config is not null)
                 {
                     PauseMediaOnRollup = config.PauseMediaOnRollup;
+                    EnableThemeMotion = config.EnableThemeMotion;
+                    LockFences = config.LockFences;
+                    DefaultTitleAlignment = Core.FenceTitleLayout.Normalize(config.DefaultTitleAlignment);
 
-                    if (needsMigration)
+                    bool retiredOrMissingTheme = !string.Equals(config.ThemeId, resolvedTheme.Id, StringComparison.OrdinalIgnoreCase);
+                    if (needsMigration || retiredOrMissingTheme)
                     {
-                        ConfigStore.Update(c => c.ThemeId = themeId);
+                        ConfigStore.Update(c =>
+                        {
+                            c.ThemeId = resolvedTheme.Id;
+                            if (retiredOrMissingTheme)
+                            {
+                                c.Theme.ThemeName = resolvedTheme.Name;
+                                c.Theme.BackgroundArtworkPath = Core.Theming.ThemeCatalog.ResolveArtworkPath(resolvedTheme) ?? "";
+                                c.Theme.SurfaceStyle = resolvedTheme.SurfaceStyle ?? "";
+                                if (!string.IsNullOrWhiteSpace(c.Theme.BackgroundMediaPath) && !File.Exists(c.Theme.BackgroundMediaPath))
+                                {
+                                    c.Theme.BackgroundMediaPath = Core.Theming.ThemeCatalog.ResolveLoopPath(resolvedTheme) ?? "";
+                                }
+                            }
+                        });
                     }
                 }
             }
@@ -373,14 +395,24 @@ namespace DesktopFences
 
                 var resolved = Core.Theming.ThemeCatalog.Get(themeId);
                 config.Theme.ThemeName = resolved.Name;
+                config.Theme.PrimaryColor = resolved.Colors.Primary ?? config.Theme.PrimaryColor;
                 config.Theme.BackgroundColor = resolved.Colors.Background ?? config.Theme.BackgroundColor;
                 config.Theme.HeaderColor = resolved.Colors.Header ?? config.Theme.HeaderColor;
                 config.Theme.FontColor = resolved.Colors.TextPrimary ?? config.Theme.FontColor;
                 config.Theme.SecondaryFontColor = resolved.Colors.TextSecondary ?? config.Theme.SecondaryFontColor;
                 config.Theme.AccentColor = resolved.Colors.Accent ?? config.Theme.AccentColor;
+                config.Theme.BackgroundArtworkPath = Core.Theming.ThemeCatalog.ResolveArtworkPath(resolved) ?? "";
+                config.Theme.SurfaceStyle = resolved.SurfaceStyle ?? "";
 
-                if (mediaPath is not null) config.Theme.BackgroundMediaPath = mediaPath;
-                if (mediaOpacity is double mo) config.Theme.MediaOpacity = mo;
+                if (mediaPath is not null)
+                    config.Theme.BackgroundMediaPath = mediaPath;
+                else
+                    config.Theme.BackgroundMediaPath = Core.Theming.ThemeCatalog.ResolveLoopPath(resolved) ?? "";
+
+                if (mediaOpacity is double mo)
+                    config.Theme.MediaOpacity = mo;
+                else if (resolved.DefaultMediaOpacity is double dmo && dmo > 0)
+                    config.Theme.MediaOpacity = dmo;
             });
 
         private static readonly object _logLock = new();
@@ -626,6 +658,36 @@ namespace DesktopFences
             defaultFence.Show();
         }
 
+        public static void SetLockFences(bool locked, bool persist = true)
+        {
+            LockFences = locked;
+
+            if (Current is App app && app._trayLockFencesItem is not null)
+            {
+                app._trayLockFencesItem.Checked = locked;
+            }
+
+            if (Current?.Windows is not null)
+            {
+                foreach (Window window in Current.Windows)
+                {
+                    if (window is MainWindow fence && !fence.IsPendingDeletion)
+                    {
+                        fence.UpdateLockState(locked);
+                    }
+                    else if (window is SettingsWindow settings)
+                    {
+                        settings.SyncLockStateFromApp(locked);
+                    }
+                }
+            }
+
+            if (persist)
+            {
+                _ = ConfigStore.UpdateAsync(c => c.LockFences = locked);
+            }
+        }
+
         private void CreateTrayIcon()
         {
             var iconUri = new Uri("pack://application:,,,/Assets/FF 256.ico");
@@ -635,6 +697,13 @@ namespace DesktopFences
 
             var trayMenu = new ContextMenuStrip();
             trayMenu.Items.Add("Toggle Zen Mode", null, (_, _) => ToggleZenMode());
+            _trayLockFencesItem = new ToolStripMenuItem("Lock Fences")
+            {
+                CheckOnClick = false,
+                Checked = LockFences
+            };
+            _trayLockFencesItem.Click += (_, _) => SetLockFences(!LockFences);
+            trayMenu.Items.Add(_trayLockFencesItem);
             trayMenu.Items.Add(new ToolStripSeparator());
             trayMenu.Items.Add("Create New Fence", null, (_, _) => CreateNewFence());
             trayMenu.Items.Add("Create Folder Portal...", null, (_, _) => CreateNewPortal());

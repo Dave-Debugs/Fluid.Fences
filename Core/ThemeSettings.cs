@@ -26,6 +26,8 @@ namespace DesktopFences.Core
         public double CornerRadius { get; set; } = 8.0;
         public AnimationStyle RollUpAnimation { get; set; } = AnimationStyle.Smooth;
         public string BackgroundMediaPath { get; set; } = "";
+        public string BackgroundArtworkPath { get; set; } = "";
+        public string SurfaceStyle { get; set; } = "";
         public double MediaOpacity { get; set; } = 1.0;
     }
 }

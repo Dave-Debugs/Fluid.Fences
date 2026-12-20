@@ -282,9 +282,6 @@ namespace DesktopFences.Core.Theming
                 return;
             }
 
-            foreach (var (pair, brush, _, _) in lerps)
-                res[pair.BrushKey] = brush;
-
             Current = target;
             WriteNonColorTokens(
                 res,
@@ -294,6 +291,9 @@ namespace DesktopFences.Core.Theming
                 target.Motion ?? fallback.Motion,
                 fallback);
             ApplyBaseTheme(target);
+
+            foreach (var (pair, brush, _, _) in lerps)
+                res[pair.BrushKey] = brush;
 
             var clock = Stopwatch.StartNew();
             _transitionTimer = new DispatcherTimer(DispatcherPriority.Render)
@@ -310,7 +310,7 @@ namespace DesktopFences.Core.Theming
                 {
                     Color c = LerpColor(from, to, eased);
                     res[pair.ColorKey] = c;
-                    brush.Color = c;
+                    UpdateTransitionBrush(res, pair.BrushKey, brush, c);
                 }
 
                 if (t >= 1.0)
@@ -322,6 +322,20 @@ namespace DesktopFences.Core.Theming
             };
 
             _transitionTimer.Start();
+        }
+
+        internal static void UpdateTransitionBrush(
+            ResourceDictionary res, string brushKey, SolidColorBrush brush, Color color)
+        {
+            if (!brush.IsFrozen)
+            {
+                brush.Color = color;
+                return;
+            }
+
+            var replacement = new SolidColorBrush(color);
+            replacement.Freeze();
+            res[brushKey] = replacement;
         }
 
         private static void StopTransition()

@@ -40,7 +40,17 @@ namespace DesktopFences.Core.Theming
 
         [JsonPropertyName("pattern")] public string? Pattern { get; set; }
 
+        [JsonPropertyName("artworkFile")] public string? ArtworkFile { get; set; }
+
         [JsonPropertyName("loopFile")] public string? LoopFile { get; set; }
+
+        [JsonPropertyName("surfaceStyle")] public string? SurfaceStyle { get; set; }
+
+        [JsonPropertyName("collection")] public string? Collection { get; set; }
+
+        [JsonPropertyName("isFeatured")] public bool IsFeatured { get; set; }
+
+        [JsonPropertyName("defaultMediaOpacity")] public double? DefaultMediaOpacity { get; set; }
 
         [JsonIgnore] public bool IsBuiltIn { get; set; }
 
@@ -71,7 +81,7 @@ namespace DesktopFences.Core.Theming
 
         private static readonly ThemeDefinition FallbackPrototype = new()
         {
-            Id = "obsidian-prism",
+            Id = "dichroic-obsidian",
             Name = "Fluid Glass (Default)",
             BaseTheme = "Dark",
             Colors = new ThemeColors

@@ -51,6 +51,20 @@ namespace DesktopFences.Core.Theming
                 ],
                 StringComparer.OrdinalIgnoreCase);
 
+        public static readonly FrozenSet<string> RetiredBuiltinIds =
+            FrozenSet.ToFrozenSet(
+                [
+                    "abyssal-trench", "cobalt-architectural", "cosmic-void", "cyber-lotus",
+                    "desert-sandstone", "earthy-terracotta", "ethereal-frost", "hex-void",
+                    "kyoto-bamboo", "lavender-mist", "liquid-chrome", "matcha-latte",
+                    "molten-obsidian", "neo-shinjuku", "nordic-daylight", "nordic-mirage",
+                    "obsidian-prism", "oceanic-breeze", "paper-minimal", "peach-blossom",
+                    "prismatic-aurora", "rose-quartz", "sakura-studio", "solar-eclipse",
+                    "solaris-flare", "sunlit-citrus", "sunset-boulevard", "supernova-core",
+                    "synth-matrix", "velvet-gold"
+                ],
+                StringComparer.OrdinalIgnoreCase);
+
         private static readonly ObservableCollection<ThemeDefinition> _themes = [];
         private static readonly object _catalogLock = new();
         private static readonly SemaphoreSlim _mutationGate = new(1, 1);
@@ -111,6 +125,27 @@ namespace DesktopFences.Core.Theming
                     continue;
                 }
 
+                // Older builds extracted built-ins into %LOCALAPPDATA%\DesktopFences\Themes; drop retired IDs so they don't come back as blank user themes.
+                if (RetiredBuiltinIds.Contains(theme.Id))
+                {
+                    if (!string.IsNullOrWhiteSpace(theme.SourcePath))
+                    {
+                        try
+                        {
+                            string userFolder = Path.GetFullPath(UserThemeFolder);
+                            string fullSource = Path.GetFullPath(theme.SourcePath);
+                            if (fullSource.StartsWith(userFolder + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase) &&
+                                File.Exists(fullSource))
+                            {
+                                File.Delete(fullSource);
+                            }
+                        }
+                        catch { }
+                    }
+                    ThemeLog.Info("Catalog", $"Purged retired legacy theme copy '{theme.SourcePath}'.");
+                    continue;
+                }
+
                 int existing = loaded.FindIndex(t =>
                     string.Equals(t.Id, theme.Id, StringComparison.OrdinalIgnoreCase));
 
@@ -138,7 +173,7 @@ namespace DesktopFences.Core.Theming
                 byNameDict.TryAdd(theme.Name, theme);
             }
 
-            var defaultTheme = byIdDict.GetValueOrDefault("obsidian-prism")
+            var defaultTheme = byIdDict.GetValueOrDefault("dichroic-obsidian")
                 ?? byIdDict.GetValueOrDefault("fluid-glass")
                 ?? sorted[0];
 
@@ -735,7 +770,12 @@ namespace DesktopFences.Core.Theming
                 Category = source.Category,
                 BaseTheme = source.BaseTheme,
                 Pattern = source.Pattern,
+                ArtworkFile = source.ArtworkFile,
                 LoopFile = source.LoopFile,
+                SurfaceStyle = source.SurfaceStyle,
+                Collection = source.Collection,
+                IsFeatured = source.IsFeatured,
+                DefaultMediaOpacity = source.DefaultMediaOpacity,
                 IsBuiltIn = source.IsBuiltIn,
                 SourcePath = source.SourcePath,
                 Colors = new ThemeColors
@@ -798,6 +838,127 @@ namespace DesktopFences.Core.Theming
             };
         }
 
+        public static string? ResolveArtworkPath(ThemeDefinition? theme)
+        {
+            if (theme is null) return null;
+
+            string baseDir = AppDomain.CurrentDomain.BaseDirectory;
+            string artworkDir = Path.Combine(baseDir, "Assets", "Artwork");
+
+            if (!string.IsNullOrWhiteSpace(theme.ArtworkFile))
+            {
+                string safeName = Path.GetFileName(theme.ArtworkFile);
+                if (!string.IsNullOrWhiteSpace(safeName))
+                {
+                    string userPath = Path.Combine(UserThemeFolder, "media", safeName);
+                    if (File.Exists(userPath)) return userPath;
+
+                    string builtinPath = Path.Combine(artworkDir, safeName);
+                    if (File.Exists(builtinPath)) return builtinPath;
+                }
+            }
+
+            if (!string.IsNullOrWhiteSpace(theme.Id) && Directory.Exists(artworkDir))
+            {
+                string safeId = Slugify(theme.Id);
+                foreach (string ext in new[] { ".jpg", ".png" })
+                {
+                    string candidate = Path.Combine(artworkDir, safeId + ext);
+                    if (File.Exists(candidate)) return candidate;
+                }
+            }
+
+            return null;
+        }
+
+        public static string? ResolveLoopPath(ThemeDefinition? theme)
+        {
+            if (theme is null) return null;
+
+            string baseDir = AppDomain.CurrentDomain.BaseDirectory;
+            string loopsDir = Path.Combine(baseDir, "Assets", "Loops");
+
+            if (!string.IsNullOrWhiteSpace(theme.LoopFile))
+            {
+                string safeLoopFile = Path.GetFileName(theme.LoopFile);
+                if (!string.IsNullOrWhiteSpace(safeLoopFile))
+                {
+                    string userMediaPath = Path.Combine(UserThemeFolder, "media", safeLoopFile);
+                    if (File.Exists(userMediaPath)) return userMediaPath;
+
+                    string builtinLoopPath = Path.Combine(loopsDir, safeLoopFile);
+                    if (File.Exists(builtinLoopPath)) return builtinLoopPath;
+                }
+            }
+
+            if (!Directory.Exists(loopsDir)) return null;
+
+            if (!string.IsNullOrWhiteSpace(theme.Id))
+            {
+                string safeId = Slugify(theme.Id);
+                foreach (string candidate in new[] { safeId, safeId.Replace('-', '_') })
+                {
+                    string path = Path.Combine(loopsDir, candidate + ".mp4");
+                    if (File.Exists(path)) return path;
+                }
+            }
+
+            return BorrowNearestLoop(theme, loopsDir);
+        }
+
+        private static string? BorrowNearestLoop(ThemeDefinition theme, string loopFolder)
+        {
+            if (!ThemeEngine.TryParseColor(theme.Colors.Background, out var bg) ||
+                !ThemeEngine.TryParseColor(theme.Colors.Accent, out var accent))
+                return null;
+
+            var bgLab = ColorSpace.RgbToOklab(bg.R, bg.G, bg.B);
+            var accLab = ColorSpace.RgbToOklab(accent.R, accent.G, accent.B);
+
+            string? best = null;
+            double bestDistance = double.MaxValue;
+
+            var snap = _snapshot;
+            IReadOnlyList<ThemeDefinition> candidates = snap is not null ? snap.Ordered : Themes;
+
+            foreach (var candidate in candidates)
+            {
+                if (!candidate.IsBuiltIn) continue;
+                if (string.Equals(candidate.Id, theme.Id, StringComparison.OrdinalIgnoreCase)) continue;
+
+                string path = Path.Combine(loopFolder, candidate.Id + ".mp4");
+                if (!File.Exists(path))
+                {
+                    path = Path.Combine(loopFolder, candidate.Id.Replace('-', '_') + ".mp4");
+                    if (!File.Exists(path)) continue;
+                }
+
+                if (!ThemeEngine.TryParseColor(candidate.Colors.Background, out var cbg) ||
+                    !ThemeEngine.TryParseColor(candidate.Colors.Accent, out var cacc))
+                    continue;
+
+                var cbgLab = ColorSpace.RgbToOklab(cbg.R, cbg.G, cbg.B);
+                var caccLab = ColorSpace.RgbToOklab(cacc.R, cacc.G, cacc.B);
+
+                double dBgL = bgLab.L - cbgLab.L, dBga = bgLab.a - cbgLab.a, dBgb = bgLab.b - cbgLab.b;
+                double dAcL = accLab.L - caccLab.L, dAca = accLab.a - caccLab.a, dAcb = accLab.b - caccLab.b;
+                double distance = Math.Sqrt(dBgL * dBgL + dBga * dBga + dBgb * dBgb) * 2.0
+                                + Math.Sqrt(dAcL * dAcL + dAca * dAca + dAcb * dAcb);
+
+                if (distance < bestDistance)
+                {
+                    bestDistance = distance;
+                    best = path;
+                }
+            }
+
+            if (best is not null)
+                ThemeLog.Info("ResolveLoopPath",
+                    $"'{theme.Id}' ships no loop; borrowing {Path.GetFileName(best)} (distance {bestDistance:F3})");
+
+            return best;
+        }
+
         public static string Slugify(string input)
         {
             if (string.IsNullOrWhiteSpace(input)) return "theme";
@@ -810,13 +971,13 @@ namespace DesktopFences.Core.Theming
         {
             baseId = Slugify(baseId);
             string folder = UserThemeFolder;
-            if (!snap.ById.ContainsKey(baseId) && !File.Exists(Path.Combine(folder, baseId + ".json")))
+            if (!snap.ById.ContainsKey(baseId) && !RetiredBuiltinIds.Contains(baseId) && !File.Exists(Path.Combine(folder, baseId + ".json")))
                 return baseId;
 
             for (int i = 2; i < 1000; i++)
             {
                 string candidate = $"{baseId}-{i}";
-                if (!snap.ById.ContainsKey(candidate) && !File.Exists(Path.Combine(folder, candidate + ".json")))
+                if (!snap.ById.ContainsKey(candidate) && !RetiredBuiltinIds.Contains(candidate) && !File.Exists(Path.Combine(folder, candidate + ".json")))
                     return candidate;
             }
             return $"{baseId}-{Guid.NewGuid():N}";

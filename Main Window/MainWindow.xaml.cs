@@ -1,5 +1,6 @@
 using Microsoft.Win32;
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -28,6 +29,7 @@ namespace DesktopFences
         private static readonly BounceEase _easeOutBounce = CreateFrozenBounceEase();
         private static readonly RotateTransform _rotateLeft = CreateFrozenRotate(-90);
         private static readonly RotateTransform _rotateRight = CreateFrozenRotate(90);
+        private static readonly ConcurrentDictionary<string, BitmapImage> _artworkCache = new(StringComparer.OrdinalIgnoreCase);
 
         private static QuarticEase CreateFrozenQuarticEase(EasingMode mode)
         {
@@ -95,6 +97,7 @@ namespace DesktopFences
         internal bool IsPendingDeletion { get; set; }
 
         private static readonly SolidColorBrush _fallbackHighlightBrush = CreateFrozenBrush(System.Windows.Media.Color.FromArgb(85, 0, 120, 215));
+        // Alpha=0 passes mouse clicks straight through layered WPF windows to Explorer; alpha=1 keeps hit-testing alive when blended.
         private static readonly SolidColorBrush _hitTestBackgroundBrush = CreateFrozenBrush(System.Windows.Media.Color.FromArgb(1, 0, 0, 0));
 
         private static SolidColorBrush CreateFrozenBrush(System.Windows.Media.Color color)
@@ -137,6 +140,7 @@ namespace DesktopFences
         private DockState _dockState = DockState.Floating;
         private bool _isTemporarilyRevealed;
         private string _saveSortMethod = "None";
+        private string _titleAlignment = Core.FenceTitleAlignment.Left;
         private bool _isContextMenuOpen;
         private volatile bool _isDeleted;
         private bool _loadFailed;
@@ -160,8 +164,21 @@ namespace DesktopFences
 
         private bool _globalGhostMode;
         private bool _restoreFilesOnDelete = true;
+        private bool _isLocked;
         private int _ghostModeOverride;
         private Core.ThemeSettings _currentTheme = new();
+        private Uri? _activeMediaUri;
+        private bool _isMediaPlaying;
+        private double _activeArtworkWidth;
+        private double _activeArtworkHeight;
+        private Core.Theming.MediaFeatherMode _cachedFeatherMode = Core.Theming.MediaFeatherMode.None;
+        private int _cachedFeatherKey = -1;
+        private Brush? _cachedFeatherBrush;
+        private string? _cachedChromeStyle;
+        private Color _cachedChromePrimary;
+        private Color _cachedChromeAccent;
+        private Brush? _cachedRimBrush;
+        private Brush? _cachedSheenBrush;
 
         private System.Windows.Point _selectionStartPoint;
         private bool _isDraggingSelectionBox;
@@ -178,6 +195,15 @@ namespace DesktopFences
             {
                 TitleText.Text = value;
                 System.Windows.Automation.AutomationProperties.SetName(this, value ?? string.Empty);
+            }
+        }
+        public string FenceTitleAlignment
+        {
+            get => _titleAlignment;
+            set
+            {
+                _titleAlignment = Core.FenceTitleLayout.Normalize(value);
+                UpdateTitleAlignmentLayout();
             }
         }
         public string FenceSortMethod { get => _saveSortMethod; set => _saveSortMethod = value; }
@@ -278,10 +304,60 @@ namespace DesktopFences
         public void UpdateGlobalGhostMode(bool isEnabled) { _globalGhostMode = isEnabled; AnimateGhostMode(false); }
         public void UpdateRestoreFilesOnDelete(bool isEnabled) { _restoreFilesOnDelete = isEnabled; }
 
+        public void UpdateLockState(bool isLocked)
+        {
+            _isLocked = isLocked;
+
+            if (isLocked && _isManualDragging)
+            {
+                _isManualDragging = false;
+                _hoveredTargetFence?.SetMergeHighlight(false);
+                _hoveredTargetFence = null;
+                try { HeaderBorder.ReleaseMouseCapture(); } catch { }
+            }
+
+            if (HeaderBorder is not null)
+            {
+                HeaderBorder.Cursor = isLocked ? Cursors.Arrow : Cursors.Hand;
+            }
+
+            if (ResizeHandlesHost is not null)
+            {
+                ResizeHandlesHost.Visibility = isLocked ? Visibility.Collapsed : Visibility.Visible;
+            }
+
+            if (MenuLockFences is not null)
+            {
+                MenuLockFences.IsChecked = isLocked;
+            }
+        }
+
         public void UpdateSearchVisibility()
         {
             if (SearchIcon is not null) SearchIcon.Visibility = ShowSearch ? Visibility.Visible : Visibility.Collapsed;
             if (SearchBox is not null) { SearchBox.Visibility = Visibility.Collapsed; SearchBox.Text = string.Empty; }
+            UpdateTitleAlignmentLayout();
+        }
+
+        private void HeaderGrid_SizeChanged(object sender, SizeChangedEventArgs e)
+        {
+            if (e.WidthChanged)
+            {
+                UpdateTitleAlignmentLayout();
+            }
+        }
+
+        public void UpdateTitleAlignmentLayout()
+        {
+            if (TitleStack is null || TitleText is null) return;
+            double headerWidth = HeaderGrid is not null && HeaderGrid.ActualWidth > 0
+                ? HeaderGrid.ActualWidth
+                : this.ActualWidth;
+            var layout = Core.FenceTitleLayout.Compute(_titleAlignment, ShowSearch, headerWidth);
+            TitleStack.HorizontalAlignment = layout.HorizontalAlignment;
+            TitleStack.Margin = layout.Margin;
+            TitleText.HorizontalAlignment = layout.HorizontalAlignment;
+            TitleText.TextAlignment = layout.TextAlignment;
         }
 
         public void DashboardDelete()
@@ -499,6 +575,8 @@ namespace DesktopFences
             InitializeComponent();
             FenceId = "DESIGNER";
             _saveFilePath = Path.Combine(App.ConfigFolder, "Fences", "designer.json");
+            _titleAlignment = Core.FenceTitleLayout.Normalize(App.DefaultTitleAlignment);
+            UpdateTitleAlignmentLayout();
             System.Windows.Automation.AutomationProperties.SetAutomationId(this, $"FenceWindow_{FenceId}");
             System.Windows.Automation.AutomationProperties.SetName(this, FenceTitle ?? "Fluid Fence");
 
@@ -607,6 +685,7 @@ namespace DesktopFences
             else
             {
                 byte a = (byte)Math.Clamp(opacity * 255, 1, 255);
+                // WCA_ACCENT_POLICY expects AABBGGRR byte order rather than ARGB.
                 uint gradientColor = (uint)((a << 24) | (color.B << 16) | (color.G << 8) | color.R);
                 accent = new NativeMethods.AccentPolicy
                 {
@@ -714,15 +793,258 @@ namespace DesktopFences
             UpdateFenceSurfaceVisuals();
         }
 
+        private static BitmapImage? LoadFrozenArtwork(string? path)
+        {
+            if (string.IsNullOrWhiteSpace(path) || Core.Services.ShellLinkParser.IsUncPath(path) || !File.Exists(path))
+                return null;
+            if (_artworkCache.TryGetValue(path, out var cached)) return cached;
+            try
+            {
+                var bmp = new BitmapImage();
+                bmp.BeginInit();
+                bmp.UriSource = new Uri(path, UriKind.Absolute);
+                bmp.DecodePixelWidth = 960;
+                bmp.CacheOption = BitmapCacheOption.OnLoad;
+                bmp.EndInit();
+                bmp.Freeze();
+                if (_artworkCache.Count < 32) _artworkCache[path] = bmp;
+                return bmp;
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        private void ApplySurfaceChrome()
+        {
+            if (SurfaceRimBorder is null || SurfaceTopSheen is null) return;
+            if (_currentOpacity <= 0.02)
+            {
+                SurfaceRimBorder.Visibility = Visibility.Collapsed;
+                SurfaceTopSheen.Visibility = Visibility.Collapsed;
+                return;
+            }
+
+            if (!Core.Theming.ThemeEngine.TryParseColor(_currentTheme.AccentColor, out Color accent))
+                accent = Color.FromRgb(0x38, 0xF2, 0xE6);
+            if (!Core.Theming.ThemeEngine.TryParseColor(_currentTheme.PrimaryColor, out Color primary))
+                primary = accent;
+
+            string style = _currentTheme.SurfaceStyle ?? "";
+            if (_cachedRimBrush is null ||
+                _cachedSheenBrush is null ||
+                !string.Equals(_cachedChromeStyle, style, StringComparison.OrdinalIgnoreCase) ||
+                _cachedChromePrimary != primary ||
+                _cachedChromeAccent != accent)
+            {
+                Color rimTopLeft;
+                Color rimMid;
+                Color rimBottomRight;
+                Color sheenPeak;
+
+                if (string.Equals(style, "prism", StringComparison.OrdinalIgnoreCase))
+                {
+                    rimTopLeft = Color.FromArgb(140, primary.R, primary.G, primary.B);
+                    rimMid = Color.FromArgb(48, 255, 255, 255);
+                    rimBottomRight = Color.FromArgb(115, accent.R, accent.G, accent.B);
+                    sheenPeak = Color.FromArgb(170, 255, 255, 255);
+                }
+                else if (string.Equals(style, "lacquer", StringComparison.OrdinalIgnoreCase))
+                {
+                    rimTopLeft = Color.FromArgb(135, primary.R, primary.G, primary.B);
+                    rimMid = Color.FromArgb(42, accent.R, accent.G, accent.B);
+                    rimBottomRight = Color.FromArgb(75, primary.R, primary.G, primary.B);
+                    sheenPeak = Color.FromArgb(145, primary.R, primary.G, primary.B);
+                }
+                else if (string.Equals(style, "porcelain", StringComparison.OrdinalIgnoreCase))
+                {
+                    rimTopLeft = Color.FromArgb(200, 255, 255, 255);
+                    rimMid = Color.FromArgb(70, primary.R, primary.G, primary.B);
+                    rimBottomRight = Color.FromArgb(95, primary.R, primary.G, primary.B);
+                    sheenPeak = Color.FromArgb(220, 255, 255, 255);
+                }
+                else if (string.Equals(style, "obsidian", StringComparison.OrdinalIgnoreCase))
+                {
+                    rimTopLeft = Color.FromArgb(110, 255, 255, 255);
+                    rimMid = Color.FromArgb(40, accent.R, accent.G, accent.B);
+                    rimBottomRight = Color.FromArgb(80, primary.R, primary.G, primary.B);
+                    sheenPeak = Color.FromArgb(135, 255, 255, 255);
+                }
+                else if (string.Equals(style, "liquidglass", StringComparison.OrdinalIgnoreCase))
+                {
+                    rimTopLeft = Color.FromArgb(160, 255, 255, 255);
+                    rimMid = Color.FromArgb(55, primary.R, primary.G, primary.B);
+                    rimBottomRight = Color.FromArgb(110, accent.R, accent.G, accent.B);
+                    sheenPeak = Color.FromArgb(190, 255, 255, 255);
+                }
+                else
+                {
+                    rimTopLeft = Color.FromArgb(85, 255, 255, 255);
+                    rimMid = Color.FromArgb(24, 255, 255, 255);
+                    rimBottomRight = Color.FromArgb(50, accent.R, accent.G, accent.B);
+                    sheenPeak = Color.FromArgb(110, 255, 255, 255);
+                }
+
+                var rimBrush = new LinearGradientBrush
+                {
+                    StartPoint = new System.Windows.Point(0, 0),
+                    EndPoint = new System.Windows.Point(1, 1)
+                };
+                rimBrush.GradientStops.Add(new GradientStop(rimTopLeft, 0.0));
+                rimBrush.GradientStops.Add(new GradientStop(rimMid, 0.5));
+                rimBrush.GradientStops.Add(new GradientStop(rimBottomRight, 1.0));
+                rimBrush.Freeze();
+
+                var sheenBrush = new LinearGradientBrush
+                {
+                    StartPoint = new System.Windows.Point(0, 0.5),
+                    EndPoint = new System.Windows.Point(1, 0.5)
+                };
+                sheenBrush.GradientStops.Add(new GradientStop(Colors.Transparent, 0.0));
+                sheenBrush.GradientStops.Add(new GradientStop(sheenPeak, 0.5));
+                sheenBrush.GradientStops.Add(new GradientStop(Colors.Transparent, 1.0));
+                sheenBrush.Freeze();
+
+                _cachedChromeStyle = style;
+                _cachedChromePrimary = primary;
+                _cachedChromeAccent = accent;
+                _cachedRimBrush = rimBrush;
+                _cachedSheenBrush = sheenBrush;
+            }
+
+            SurfaceRimBorder.BorderBrush = _cachedRimBrush;
+            SurfaceRimBorder.Visibility = Visibility.Visible;
+            SurfaceTopSheen.Background = _cachedSheenBrush;
+            SurfaceTopSheen.Visibility = Visibility.Visible;
+        }
+
+        private void ClearBackgroundArtwork()
+        {
+            if (BackgroundArtwork is null) return;
+            BackgroundArtwork.Visibility = Visibility.Collapsed;
+            BackgroundArtwork.OpacityMask = null;
+            BackgroundArtwork.Source = null;
+        }
+
+        private void SyncMediaHostVisibility()
+        {
+            if (BackgroundMediaHost is null) return;
+            bool anyVisible = (BackgroundArtwork is not null && BackgroundArtwork.Visibility == Visibility.Visible) ||
+                              (BackgroundMedia is not null && BackgroundMedia.Visibility == Visibility.Visible);
+            BackgroundMediaHost.Visibility = anyVisible ? Visibility.Visible : Visibility.Collapsed;
+        }
+
+        private Brush? GetCachedFeatherMask(Core.Theming.MediaFeatherMode mode, double fraction)
+        {
+            int key = (int)Math.Round(fraction * 200.0);
+            if (mode == Core.Theming.MediaFeatherMode.None || key <= 0)
+                return null;
+
+            if (mode != _cachedFeatherMode || key != _cachedFeatherKey)
+            {
+                _cachedFeatherBrush = Core.Theming.BackgroundMediaLayout.CreateFeatherMask(mode, key / 200.0);
+                _cachedFeatherMode = mode;
+                _cachedFeatherKey = key;
+            }
+
+            return _cachedFeatherBrush;
+        }
+
+        private void ApplyMediaPlacement(FrameworkElement element, double mediaWidth, double mediaHeight, Core.Theming.MediaHorizontalAnchor anchor)
+        {
+            if (BackgroundMediaHost is null) return;
+            double hostW = BackgroundMediaHost.ActualWidth > 0 ? BackgroundMediaHost.ActualWidth : MainGrid.ActualWidth;
+            double hostH = BackgroundMediaHost.ActualHeight > 0 ? BackgroundMediaHost.ActualHeight : MainGrid.ActualHeight;
+            if (hostW <= 0 || hostH <= 0) return;
+
+            double insetTop = (_dockState == DockState.Top || _dockState == DockState.Floating) ? HEADER_SIZE : 0;
+            double insetBottom = _dockState == DockState.Bottom ? HEADER_SIZE : 0;
+            double insetLeft = _dockState == DockState.Left ? HEADER_SIZE : 0;
+            double insetRight = _dockState == DockState.Right ? HEADER_SIZE : 0;
+
+            var placement = Core.Theming.BackgroundMediaLayout.Compute(
+                hostW,
+                hostH,
+                insetTop,
+                insetBottom,
+                insetLeft,
+                insetRight,
+                mediaWidth,
+                mediaHeight,
+                anchor);
+
+            element.Margin = new Thickness(placement.Left, placement.Top, 0, 0);
+            element.Width = placement.Width;
+            element.Height = placement.Height;
+
+            if (element is Image img)
+                img.Stretch = placement.Stretch;
+            else if (element is MediaElement media)
+                media.Stretch = placement.Stretch;
+
+            element.OpacityMask = GetCachedFeatherMask(placement.FeatherMode, placement.FeatherFraction);
+        }
+
+        private void UpdateBackgroundMediaLayout()
+        {
+            if (BackgroundMediaHost is null) return;
+
+            var anchor = Core.Theming.BackgroundMediaLayout.ResolveHorizontalAnchor(
+                _currentTheme.BackgroundMediaPath,
+                _currentTheme.BackgroundArtworkPath);
+
+            if (BackgroundArtwork is not null && BackgroundArtwork.Visibility == Visibility.Visible)
+            {
+                (double artW, double artH) = BackgroundArtwork.Source is BitmapSource bs && bs.PixelWidth > 0 && bs.PixelHeight > 0
+                    ? (bs.PixelWidth, bs.PixelHeight)
+                    : (_activeArtworkWidth, _activeArtworkHeight);
+                ApplyMediaPlacement(BackgroundArtwork, artW, artH, anchor);
+            }
+
+            if (BackgroundMedia is not null && BackgroundMedia.Visibility == Visibility.Visible)
+            {
+                (double vidW, double vidH) = BackgroundMedia.NaturalVideoWidth > 0 && BackgroundMedia.NaturalVideoHeight > 0
+                    ? (BackgroundMedia.NaturalVideoWidth, BackgroundMedia.NaturalVideoHeight)
+                    : (_activeArtworkWidth, _activeArtworkHeight);
+                ApplyMediaPlacement(BackgroundMedia, vidW, vidH, anchor);
+            }
+        }
+
+        public void RefreshThemeMotion() => UpdateFenceSurfaceVisuals();
+
         private void StopBackgroundMedia()
         {
+            _activeMediaUri = null;
+            _isMediaPlaying = false;
             if (BackgroundMedia is null) return;
             try
             {
                 BackgroundMedia.Visibility = Visibility.Collapsed;
+                BackgroundMedia.OpacityMask = null;
                 BackgroundMedia.Stop();
                 BackgroundMedia.Close();
                 BackgroundMedia.Source = null;
+            }
+            catch { }
+        }
+
+        private void BackgroundMedia_MediaOpened(object sender, RoutedEventArgs e)
+        {
+            if (_isClosing || _isDeleted || !App.EnableThemeMotion || BackgroundMedia is null) return;
+            try
+            {
+                _isMediaPlaying = true;
+                BackgroundMedia.Position = TimeSpan.Zero;
+                BackgroundMedia.Opacity = _currentTheme.MediaOpacity * _currentOpacity;
+                BackgroundMedia.Visibility = Visibility.Visible;
+                if (!_isRolledUp || !App.PauseMediaOnRollup)
+                {
+                    BackgroundMedia.Play();
+                }
+                ClearBackgroundArtwork();
+                SyncMediaHostVisibility();
+                UpdateBackgroundMediaLayout();
             }
             catch { }
         }
@@ -734,11 +1056,26 @@ namespace DesktopFences
             BackgroundMediaClip.Rect = new Rect(0, 0, Math.Max(0, e.NewSize.Width), Math.Max(0, e.NewSize.Height));
             BackgroundMediaClip.RadiusX = radius;
             BackgroundMediaClip.RadiusY = radius;
+            UpdateBackgroundMediaLayout();
         }
 
         private void BackgroundMedia_MediaFailed(object? sender, ExceptionRoutedEventArgs e)
         {
             StopBackgroundMedia();
+            if (BackgroundArtwork is not null)
+            {
+                BitmapImage? artwork = LoadFrozenArtwork(_currentTheme.BackgroundArtworkPath);
+                if (artwork is not null)
+                {
+                    _activeArtworkWidth = artwork.PixelWidth;
+                    _activeArtworkHeight = artwork.PixelHeight;
+                    BackgroundArtwork.Source = artwork;
+                    BackgroundArtwork.Opacity = Math.Clamp(_currentTheme.MediaOpacity * _currentOpacity * 0.94, 0.0, 1.0);
+                    BackgroundArtwork.Visibility = Visibility.Visible;
+                }
+            }
+            SyncMediaHostVisibility();
+            UpdateBackgroundMediaLayout();
         }
 
         private void UpdateFenceSurfaceVisuals()
@@ -750,7 +1087,10 @@ namespace DesktopFences
                 {
                     MainBorder.Background = _hitTestBackgroundBrush;
                     if (HeaderBorder is not null) HeaderBorder.Background = Brushes.Transparent;
+                    ClearBackgroundArtwork();
                     StopBackgroundMedia();
+                    SyncMediaHostVisibility();
+                    ApplySurfaceChrome();
                     return;
                 }
 
@@ -772,7 +1112,10 @@ namespace DesktopFences
                         HeaderBorder.Opacity = 1.0;
                     }
 
+                    ClearBackgroundArtwork();
                     StopBackgroundMedia();
+                    SyncMediaHostVisibility();
+                    ApplySurfaceChrome();
                     return;
                 }
 
@@ -785,26 +1128,80 @@ namespace DesktopFences
                     HeaderBorder.Opacity = Math.Clamp(0.15 + (_currentOpacity * 0.85), 0.15, 1.0);
                 }
 
-                if (BackgroundMedia is not null)
+                bool hasVideo = BackgroundMedia is not null &&
+                                App.EnableThemeMotion &&
+                                !string.IsNullOrWhiteSpace(_currentTheme.BackgroundMediaPath) &&
+                                !Core.Services.ShellLinkParser.IsUncPath(_currentTheme.BackgroundMediaPath) &&
+                                File.Exists(_currentTheme.BackgroundMediaPath);
+
+                BitmapImage? artwork = LoadFrozenArtwork(_currentTheme.BackgroundArtworkPath);
+                if (artwork is not null)
                 {
-                    if (!string.IsNullOrWhiteSpace(_currentTheme.BackgroundMediaPath) &&
-                        !Core.Services.ShellLinkParser.IsUncPath(_currentTheme.BackgroundMediaPath) &&
-                        File.Exists(_currentTheme.BackgroundMediaPath))
+                    _activeArtworkWidth = artwork.PixelWidth;
+                    _activeArtworkHeight = artwork.PixelHeight;
+                }
+                else
+                {
+                    _activeArtworkWidth = 0;
+                    _activeArtworkHeight = 0;
+                }
+
+                if (hasVideo && BackgroundMedia is not null)
+                {
+                    Uri targetUri = new(_currentTheme.BackgroundMediaPath);
+                    if (_activeMediaUri != targetUri)
                     {
-                        Uri targetUri = new(_currentTheme.BackgroundMediaPath);
-                        if (BackgroundMedia.Source != targetUri)
+                        if (BackgroundArtwork is not null && artwork is not null)
                         {
-                            BackgroundMedia.Source = targetUri;
+                            BackgroundArtwork.Source = artwork;
+                            BackgroundArtwork.Opacity = Math.Clamp(_currentTheme.MediaOpacity * _currentOpacity * 0.94, 0.0, 1.0);
+                            BackgroundArtwork.Visibility = Visibility.Visible;
                         }
-                        BackgroundMedia.Opacity = _currentTheme.MediaOpacity * _currentOpacity;
-                        BackgroundMedia.Visibility = Visibility.Visible;
-                        if (!_isRolledUp || !App.PauseMediaOnRollup) BackgroundMedia.Play();
+                        else
+                        {
+                            ClearBackgroundArtwork();
+                        }
+
+                        BackgroundMedia.Stop();
+                        BackgroundMedia.Close();
+                        _activeMediaUri = targetUri;
+                        _isMediaPlaying = false;
+                        BackgroundMedia.Source = targetUri;
+                        BackgroundMedia.Position = TimeSpan.Zero;
                     }
-                    else
+                    else if (_isMediaPlaying)
                     {
-                        StopBackgroundMedia();
+                        ClearBackgroundArtwork();
+                    }
+
+                    BackgroundMedia.Opacity = _currentTheme.MediaOpacity * _currentOpacity;
+                    BackgroundMedia.Visibility = Visibility.Visible;
+                    if (!_isRolledUp || !App.PauseMediaOnRollup)
+                    {
+                        BackgroundMedia.Play();
                     }
                 }
+                else
+                {
+                    StopBackgroundMedia();
+                    if (BackgroundArtwork is not null)
+                    {
+                        if (artwork is not null)
+                        {
+                            BackgroundArtwork.Source = artwork;
+                            BackgroundArtwork.Opacity = Math.Clamp(_currentTheme.MediaOpacity * _currentOpacity * 0.94, 0.0, 1.0);
+                            BackgroundArtwork.Visibility = Visibility.Visible;
+                        }
+                        else
+                        {
+                            ClearBackgroundArtwork();
+                        }
+                    }
+                }
+
+                SyncMediaHostVisibility();
+                UpdateBackgroundMediaLayout();
+                ApplySurfaceChrome();
             }
             catch (Exception ex) { LogError("UpdateFenceSurfaceVisuals", ex); }
         }
@@ -856,10 +1253,12 @@ namespace DesktopFences
                         if (!isOnScreen) { _expandedLeft = 100; _expandedTop = 100; }
                         TitleText.Text = data.Title;
                         System.Windows.Automation.AutomationProperties.SetName(this, TitleText.Text ?? string.Empty);
+                        _titleAlignment = Core.FenceTitleLayout.Normalize(data.TitleAlignment);
 
                         ShowSearch = data.ShowSearch;
                         if (SearchIcon is not null) SearchIcon.Visibility = data.ShowSearch ? Visibility.Visible : Visibility.Collapsed;
                         if (SearchBox is not null) SearchBox.Visibility = Visibility.Collapsed;
+                        UpdateTitleAlignmentLayout();
 
                         CurrentIconSize = data.IconSize;
                         _autoMatchColor = data.AutoMatchColor; _ghostModeOverride = data.GhostModeOverride;
@@ -1009,6 +1408,7 @@ namespace DesktopFences
             Tabs = _tabs,
             ActiveTabIndex = _activeTabIndex,
             Title = TitleText.Text,
+            TitleAlignment = _titleAlignment,
             HexColor = $"#{_currentFenceColor.R:X2}{_currentFenceColor.G:X2}{_currentFenceColor.B:X2}",
             Opacity = _currentOpacity,
             IconSize = CurrentIconSize,
@@ -1076,6 +1476,7 @@ namespace DesktopFences
                 HeaderGrid.LayoutTransform = Transform.Identity; HeaderBorder.CornerRadius = new CornerRadius(cr, cr, 0, 0);
                 if (SearchBox is not null) { Grid.SetRow(SearchBox, 0); Grid.SetRowSpan(SearchBox, 1); Grid.SetColumn(SearchBox, 0); Grid.SetColumnSpan(SearchBox, 3); SearchBox.LayoutTransform = Transform.Identity; SearchBox.HorizontalAlignment = HorizontalAlignment.Right; SearchBox.VerticalAlignment = VerticalAlignment.Top; SearchBox.Margin = new Thickness(0, 4, 35, 0); SearchBox.Width = 160; }
             }
+            UpdateBackgroundMediaLayout();
         }
 
         private void AnimateGhostMode(bool isHovering)
@@ -1160,11 +1561,14 @@ namespace DesktopFences
 
         private void BackgroundMedia_MediaEnded(object sender, RoutedEventArgs e)
         {
-            if (_isClosing || _isDeleted) return;
+            if (_isClosing || _isDeleted || !App.EnableThemeMotion) return;
             try
             {
-                BackgroundMedia.Position = TimeSpan.Zero;
-                BackgroundMedia.Play();
+                BackgroundMedia.Position = TimeSpan.FromMilliseconds(1);
+                if (!_isRolledUp || !App.PauseMediaOnRollup)
+                {
+                    BackgroundMedia.Play();
+                }
             }
             catch { }
         }
@@ -1264,6 +1668,11 @@ namespace DesktopFences
                     e.Handled = true;
                     return;
                 }
+                if (_isLocked)
+                {
+                    e.Handled = true;
+                    return;
+                }
                 this.BeginAnimation(Window.LeftProperty, null); this.BeginAnimation(Window.TopProperty, null);
                 this.BeginAnimation(Window.WidthProperty, null); this.BeginAnimation(Window.HeightProperty, null);
                 _wasRolledUpBeforeDrag = _isRolledUp || _isTemporarilyRevealed;
@@ -1280,6 +1689,7 @@ namespace DesktopFences
 
         private void Header_MouseMove(object sender, MouseEventArgs e)
         {
+            if (_isLocked) return;
             if (_isManualDragging)
             {
                 var cursorPos = System.Windows.Forms.Cursor.Position;
@@ -1434,6 +1844,7 @@ namespace DesktopFences
 
         private void StartNativeResize(int direction)
         {
+            if (_isLocked) return;
             _rollUpDebounceTimer.Stop();
             if (_isRolledUp && !_isTemporarilyRevealed) return;
             this.BeginAnimation(Window.HeightProperty, null); this.BeginAnimation(Window.WidthProperty, null); this.BeginAnimation(Window.LeftProperty, null); this.BeginAnimation(Window.TopProperty, null);
@@ -1474,7 +1885,8 @@ namespace DesktopFences
         private void TitleText_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
         {
             if (e.ClickCount == 2) return; e.Handled = true; TitleText.Visibility = Visibility.Collapsed;
-            TextBox renameBox = new() { Text = TitleText.Text, Width = 140, Height = 22, BorderThickness = new Thickness(1), HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Center, TextAlignment = TextAlignment.Left, FontFamily = TitleText.FontFamily, FontWeight = FontWeights.SemiBold, Padding = new Thickness(4, 0, 0, 0) };
+            var layout = Core.FenceTitleLayout.Compute(_titleAlignment, ShowSearch, HeaderGrid?.ActualWidth ?? this.ActualWidth);
+            TextBox renameBox = new() { Text = TitleText.Text, Width = 140, Height = 22, BorderThickness = new Thickness(1), HorizontalAlignment = layout.HorizontalAlignment, VerticalAlignment = VerticalAlignment.Center, TextAlignment = layout.TextAlignment, FontFamily = TitleText.FontFamily, FontWeight = FontWeights.SemiBold, Padding = new Thickness(4, 0, 4, 0) };
             System.Windows.Automation.AutomationProperties.SetAutomationId(renameBox, "TitleRenameTextBox");
             System.Windows.Automation.AutomationProperties.SetName(renameBox, "Rename Fence Title");
             ApplyInlineEditorTheme(renameBox);
@@ -1953,6 +2365,7 @@ namespace DesktopFences
         private void Menu_NewTab_Click(object sender, RoutedEventArgs e) { AddTabBtn_Click(sender, e); }
         private void Menu_DeleteFence_Click(object sender, RoutedEventArgs e) { if (MessageBox.Show("Permanently delete this fence?", "Delete", MessageBoxButton.YesNo, MessageBoxImage.Warning) == MessageBoxResult.Yes) DashboardDelete(); }
         private void Menu_RollUp_Click(object sender, RoutedEventArgs e) { ToggleRollUp(); }
+        private void Menu_LockFences_Click(object sender, RoutedEventArgs e) { App.SetLockFences(!_isLocked); }
         private void Menu_Sort_Click(object sender, RoutedEventArgs e)
         {
             if (sender is not MenuItem clickedSort || clickedSort.Tag is null) return;
@@ -1973,6 +2386,35 @@ namespace DesktopFences
             SaveFenceState();
         }
 
+        private void Menu_TitleAlignment_Click(object sender, RoutedEventArgs e)
+        {
+            if (sender is not MenuItem clickedItem || clickedItem.Tag is null) return;
+            FenceTitleAlignment = clickedItem.Tag.ToString() ?? Core.FenceTitleAlignment.Left;
+            UpdateViewMenuCheckmarks();
+            SaveFenceState();
+            foreach (var sw in Application.Current.Windows.OfType<SettingsWindow>())
+                sw.SyncTitleAlignmentFromFence(this);
+        }
+
+        private void Menu_TitleAlignmentApplyAll_Click(object sender, RoutedEventArgs e)
+        {
+            string targetAlignment = _titleAlignment;
+            App.DefaultTitleAlignment = targetAlignment;
+            _ = ConfigStore.UpdateAsync(c => c.DefaultTitleAlignment = targetAlignment);
+
+            foreach (Window w in Application.Current.Windows)
+            {
+                if (w is MainWindow fence && !fence._isDeleted && !fence._isClosing && !fence.IsPendingDeletion)
+                {
+                    fence.FenceTitleAlignment = targetAlignment;
+                    fence.SaveFenceState();
+                }
+            }
+            UpdateViewMenuCheckmarks();
+            foreach (var sw in Application.Current.Windows.OfType<SettingsWindow>())
+                sw.SyncTitleAlignmentFromFence(null, targetAlignment);
+        }
+
         private void UpdateViewMenuCheckmarks()
         {
             if (MenuSortBy is not null)
@@ -1991,6 +2433,16 @@ namespace DesktopFences
                 {
                     item.IsCheckable = true;
                     item.IsChecked = string.Equals(item.Tag as string, currentSizeTag, StringComparison.OrdinalIgnoreCase);
+                }
+            }
+
+            if (MenuTitleAlignment is not null)
+            {
+                foreach (var item in MenuTitleAlignment.Items.OfType<MenuItem>())
+                {
+                    if (item.Tag is not string alignTag) continue;
+                    item.IsCheckable = true;
+                    item.IsChecked = string.Equals(alignTag, _titleAlignment, StringComparison.OrdinalIgnoreCase);
                 }
             }
         }
@@ -2545,6 +2997,7 @@ namespace DesktopFences
 
         private void HandleTabDrag(MouseEventArgs e, ListBoxItem item, FenceTab tab)
         {
+            if (_isLocked) return;
             if (e.LeftButton == MouseButtonState.Pressed && _tabDragStartPoint.HasValue)
             {
                 Point currentPoint = e.GetPosition(null);
@@ -2606,7 +3059,8 @@ namespace DesktopFences
                         MainWindow newFence = new(Guid.NewGuid().ToString())
                         {
                             Left = newLeft,
-                            Top = newTop
+                            Top = newTop,
+                            FenceTitleAlignment = this.FenceTitleAlignment
                         };
                         newFence._expandedLeft = newLeft;
                         newFence._expandedTop = newTop;
@@ -2865,6 +3319,7 @@ namespace DesktopFences
 
         private void SendToRecycleBin(string path)
         {
+            // 0x0040 = FOF_ALLOWUNDO, 0x0010 = FOF_NOCONFIRMATION, 0x0004 = FOF_SILENT
             try { if (!File.Exists(path) && !Directory.Exists(path)) return; _ = NativeMethods.PerformFileOperation(new WindowInteropHelper(this).Handle, 0x0003, path, null, 0x0040 | 0x0010 | 0x0004); } catch (Exception ex) { LogError($"Recycle Bin Error: {path}", ex); }
         }
 
@@ -3741,10 +4196,12 @@ namespace DesktopFences
                     _globalGhostMode = loadedConfig.EnableGhostMode;
                     _restoreFilesOnDelete = loadedConfig.RestoreFilesOnDelete;
                     App.PauseMediaOnRollup = loadedConfig.PauseMediaOnRollup;
+                    App.LockFences = loadedConfig.LockFences;
                 }
                 catch { }
 
                 this.ShowInTaskbar = showInTaskbar;
+                UpdateLockState(App.LockFences);
 
                 try
                 {
@@ -3770,6 +4227,9 @@ namespace DesktopFences
                     _expandedHeight = this.Height;
                 }
 
+                string? initialResolvedMedia = null;
+                double? initialResolvedOpacity = null;
+
                 if (loadedConfig is not null)
                 {
                     try
@@ -3777,16 +4237,35 @@ namespace DesktopFences
                         var active = Core.Theming.ThemeCatalog.Get(
                             !string.IsNullOrWhiteSpace(loadedConfig.ThemeId) ? loadedConfig.ThemeId : loadedConfig.Theme.ThemeName);
 
+                        bool needsDefaultMedia = isFirstRun || !loadedConfig.FirstRunComplete;
+                        string savedMedia = loadedConfig.Theme.BackgroundMediaPath;
+                        string resolvedMedia = !string.IsNullOrWhiteSpace(savedMedia)
+                            ? (File.Exists(savedMedia) ? savedMedia : (Core.Theming.ThemeCatalog.ResolveLoopPath(active) ?? ""))
+                            : (needsDefaultMedia ? (Core.Theming.ThemeCatalog.ResolveLoopPath(active) ?? "") : "");
+
+                        double resolvedOpacity = needsDefaultMedia && active.DefaultMediaOpacity is double dmo && dmo > 0
+                            ? dmo
+                            : (loadedConfig.Theme.MediaOpacity > 0 ? loadedConfig.Theme.MediaOpacity : (active.DefaultMediaOpacity ?? 0.85));
+
+                        if (needsDefaultMedia)
+                        {
+                            initialResolvedMedia = resolvedMedia;
+                            initialResolvedOpacity = resolvedOpacity;
+                        }
+
                         ApplyTheme(new Core.ThemeSettings
                         {
                             ThemeName = active.Name,
+                            PrimaryColor = active.Colors.Primary ?? "",
                             BackgroundColor = active.Colors.Background ?? "",
                             HeaderColor = active.Colors.Header ?? "",
                             FontColor = active.Colors.TextPrimary ?? "",
                             SecondaryFontColor = active.Colors.TextSecondary ?? "",
                             AccentColor = active.Colors.Accent ?? "",
-                            BackgroundMediaPath = loadedConfig.Theme.BackgroundMediaPath,
-                            MediaOpacity = loadedConfig.Theme.MediaOpacity,
+                            BackgroundMediaPath = resolvedMedia,
+                            BackgroundArtworkPath = Core.Theming.ThemeCatalog.ResolveArtworkPath(active) ?? "",
+                            SurfaceStyle = active.SurfaceStyle ?? "",
+                            MediaOpacity = resolvedOpacity,
                             RollUpAnimation = loadedConfig.Theme.RollUpAnimation
                         });
                     }
@@ -3815,6 +4294,7 @@ namespace DesktopFences
                 {
                     _isContextMenuOpen = true;
                     if (MenuRollUpFence is not null) MenuRollUpFence.IsChecked = _isRolledUp;
+                    if (MenuLockFences is not null) MenuLockFences.IsChecked = _isLocked;
                     UpdateViewMenuCheckmarks();
                 };
                 HeaderContextMenu.Closed += (_, _) => HandleMenuClosed();
@@ -3827,6 +4307,10 @@ namespace DesktopFences
                         c.ShowTaskbarIcon = true;
                         c.RestoreFilesOnDelete = true;
                         c.EnableGhostMode = false;
+                        if (initialResolvedMedia is not null)
+                            c.Theme.BackgroundMediaPath = initialResolvedMedia;
+                        if (initialResolvedOpacity is double initOp)
+                            c.Theme.MediaOpacity = initOp;
                     });
                     SettingsWindow settings = new(this, true) { Owner = this };
                     settings.ShowDialog();
@@ -3849,6 +4333,7 @@ namespace DesktopFences
 
         private unsafe IntPtr WndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
         {
+            // Swallow SC_MINIMIZE so Win+M / Show Desktop doesn't collapse desktop-pinned fences.
             if (msg == NativeMethods.WM_SYSCOMMAND && Core.Services.DesktopShellPinService.IsMinimizeSysCommand(wParam))
             {
                 handled = true;
@@ -3858,6 +4343,7 @@ namespace DesktopFences
             {
                 _ = Dispatcher.InvokeAsync(PinToDesktop, DispatcherPriority.Background);
             }
+            // Snap only pure move messages (SWP_NOSIZE set), never resize passes.
             if (msg == NativeMethods.WM_WINDOWPOSCHANGING && lParam != IntPtr.Zero && !_isManualDragging)
             {
                 NativeMethods.WINDOWPOS* pPos = (NativeMethods.WINDOWPOS*)lParam;
@@ -3907,7 +4393,8 @@ namespace DesktopFences
 
             if (e.Key == Key.Delete && _selectedItems.Count > 0) { if (_isPortal) { if (MessageBox.Show("This is a Folder Portal.\n\nDeleting items here will send the actual files on your computer to the Recycle Bin. Are you sure you want to delete?", "Confirm Delete", MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes) return; } foreach (StackPanel selectedPanel in _selectedItems.ToList()) { if (selectedPanel.ToolTip is string path) RemoveFileFromVaultAndList(path); } ClearSelection(); ApplySorting(); SaveFenceState(); e.Handled = true; return; }
 
-            if (Keyboard.Modifiers == ModifierKeys.Control &&
+            if (!_isLocked &&
+                Keyboard.Modifiers == ModifierKeys.Control &&
                 e.Key is Key.Up or Key.Down or Key.Left or Key.Right)
             {
                 Rect workArea = GetCurrentScreenWorkingAreaLogical();

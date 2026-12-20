@@ -365,3 +365,6 @@ FodyWeavers.xsd
 scratch/
 Properties/
 
+
+# Installer Build Output
+dist/

@@ -43,6 +43,8 @@ namespace DesktopFences
         private bool _pendingColorIsCustom;
 
         private Action? _pendingCommitAction;
+        private MediaElement? _swatchHoverMedia;
+        private string? _swatchHoverThemeId;
 
         private static readonly ConcurrentDictionary<string, string?> LoopResolveCache = new(StringComparer.OrdinalIgnoreCase);
         private static readonly CubicEase TabEaseOut = CreateFrozenCubicEase();
@@ -161,6 +163,8 @@ namespace DesktopFences
         {
             try
             {
+                StopSwatchHoverPreview();
+
                 if (Core.Theming.ThemeCatalog.Themes.Count == 0)
                     Core.Theming.ThemeCatalog.Reload();
 
@@ -172,6 +176,8 @@ namespace DesktopFences
                     items = items.Where(t =>
                         (t.Name ?? "").Contains(f, StringComparison.OrdinalIgnoreCase) ||
                         (t.Category ?? "").Contains(f, StringComparison.OrdinalIgnoreCase) ||
+                        (t.Collection ?? "").Contains(f, StringComparison.OrdinalIgnoreCase) ||
+                        (t.Description ?? "").Contains(f, StringComparison.OrdinalIgnoreCase) ||
                         (t.BaseTheme ?? "").Contains(f, StringComparison.OrdinalIgnoreCase));
                 }
 
@@ -209,6 +215,7 @@ namespace DesktopFences
 
         private void SetThemeCategoryMode(string mode)
         {
+            StopSwatchHoverPreview();
             _themeCategoryMode = mode;
             UpdateThemeTabStyles();
             ApplyThemeCategoryVisibility();
@@ -295,15 +302,123 @@ namespace DesktopFences
             return null;
         }
 
+        private MediaElement EnsureSwatchHoverMedia()
+        {
+            if (_swatchHoverMedia is not null) return _swatchHoverMedia;
+
+            var media = new MediaElement
+            {
+                LoadedBehavior = MediaState.Manual,
+                UnloadedBehavior = MediaState.Manual,
+                IsMuted = true,
+                IsHitTestVisible = false,
+                Stretch = Stretch.UniformToFill,
+                HorizontalAlignment = HorizontalAlignment.Right,
+                Opacity = 0.0
+            };
+
+            media.MediaOpened += (_, _) =>
+            {
+                if (Core.Theming.ThemeEngine.IsReducedMotion())
+                {
+                    media.Opacity = 1.0;
+                }
+                else
+                {
+                    media.BeginAnimation(
+                        UIElement.OpacityProperty,
+                        new DoubleAnimation(0.0, 1.0, TimeSpan.FromMilliseconds(140)) { EasingFunction = TabEaseOut });
+                }
+            };
+
+            media.MediaEnded += (_, _) =>
+            {
+                try
+                {
+                    media.Position = TimeSpan.FromMilliseconds(1);
+                    media.Play();
+                }
+                catch { }
+            };
+
+            media.MediaFailed += (_, _) => StopSwatchHoverPreview();
+
+            _swatchHoverMedia = media;
+            return media;
+        }
+
+        private void StopSwatchHoverPreview()
+        {
+            _swatchHoverThemeId = null;
+            if (_swatchHoverMedia is null) return;
+
+            try
+            {
+                _swatchHoverMedia.BeginAnimation(UIElement.OpacityProperty, null);
+                _swatchHoverMedia.Opacity = 0.0;
+                _swatchHoverMedia.Stop();
+                _swatchHoverMedia.Close();
+                _swatchHoverMedia.Source = null;
+
+                if (_swatchHoverMedia.Parent is Panel parent)
+                {
+                    parent.Children.Remove(_swatchHoverMedia);
+                }
+            }
+            catch { }
+        }
+
+        private void ThemeSwatch_MouseEnter(object sender, MouseEventArgs e)
+        {
+            if (!App.EnableThemeMotion || Core.Theming.ThemeEngine.IsReducedMotion()) return;
+            if (sender is not FrameworkElement fe || fe.Tag is not string id) return;
+            if (string.Equals(_swatchHoverThemeId, id, StringComparison.OrdinalIgnoreCase) && _swatchHoverMedia?.Parent is not null)
+                return;
+
+            try
+            {
+                var hostGrid = FindDescendant<Grid>(fe, g => g.Name == "SwatchMediaGrid");
+                if (hostGrid is null) return;
+
+                var theme = Core.Theming.ThemeCatalog.Get(id);
+                string? loop = ResolveThemeLoop(theme);
+                if (string.IsNullOrWhiteSpace(loop) || !File.Exists(loop)) return;
+
+                StopSwatchHoverPreview();
+
+                var media = EnsureSwatchHoverMedia();
+                media.HorizontalAlignment =
+                    Core.Theming.BackgroundMediaLayout.ResolveHorizontalAnchor(loop, theme.ArtworkFile) == Core.Theming.MediaHorizontalAnchor.Right
+                        ? HorizontalAlignment.Right
+                        : HorizontalAlignment.Center;
+
+                Grid.SetRow(media, 0);
+                Grid.SetRowSpan(media, 2);
+                Panel.SetZIndex(media, 1);
+                hostGrid.Children.Add(media);
+
+                _swatchHoverThemeId = id;
+                media.Source = new Uri(loop);
+                media.Play();
+            }
+            catch (Exception ex) { LogError("ThemeSwatch_MouseEnter", ex); }
+        }
+
+        private void ThemeSwatch_MouseLeave(object sender, MouseEventArgs e)
+        {
+            StopSwatchHoverPreview();
+        }
+
         private void ThemeSwatch_Click(object sender, MouseButtonEventArgs e)
         {
             if (sender is not FrameworkElement fe || fe.Tag is not string id) return;
 
             var clickedGallery = FindAncestor<ListBox>(fe);
-            if (clickedGallery == DarkThemeGallery && LightThemeGallery is not null)
-                LightThemeGallery.SelectedItem = null;
-            else if (clickedGallery == LightThemeGallery && DarkThemeGallery is not null)
-                DarkThemeGallery.SelectedItem = null;
+            foreach (var gallery in new[] { DarkThemeGallery, LightThemeGallery })
+            {
+                if (gallery is not null && gallery != clickedGallery)
+                    gallery.SelectedItem = null;
+            }
 
             ApplyThemeById(id);
         }
@@ -497,21 +612,24 @@ namespace DesktopFences
             var theme = Core.Theming.ThemeCatalog.Get(id);
             string? loop = ResolveThemeLoop(theme);
 
-            if (loop is not null)
+            _suppressMediaSliderAutoSave = true;
+            try
             {
-                _suppressMediaSliderAutoSave = true;
-                try
+                MediaFilePathInput.Text = loop ?? string.Empty;
+                if (loop is not null)
                 {
-                    MediaFilePathInput.Text = loop;
-                    if (MediaOpacitySlider.Value <= 0) MediaOpacitySlider.Value = 85;
-                }
-                finally
-                {
-                    _suppressMediaSliderAutoSave = false;
+                    if (theme.DefaultMediaOpacity is double dmo && dmo > 0)
+                        MediaOpacitySlider.Value = Math.Clamp(dmo * 100.0, 0.0, 100.0);
+                    else if (MediaOpacitySlider.Value <= 0)
+                        MediaOpacitySlider.Value = 85;
                 }
             }
+            finally
+            {
+                _suppressMediaSliderAutoSave = false;
+            }
 
-            App.SetTheme(theme.Id, animate: true, mediaPath: loop,
+            App.SetTheme(theme.Id, animate: true, mediaPath: loop ?? string.Empty,
                          mediaOpacity: MediaOpacitySlider.Value / 100.0);
             ApplyMediaToOpenFences(theme, loop, MediaOpacitySlider.Value / 100.0);
 
@@ -681,8 +799,16 @@ namespace DesktopFences
 
         private async void ExportTheme_Click(object sender, RoutedEventArgs e)
         {
-            var theme = Core.Theming.ThemeCatalog.Get(App.ActiveThemeId);
-            await ExportThemeAsync(theme);
+            try
+            {
+                var theme = Core.Theming.ThemeCatalog.Get(App.ActiveThemeId);
+                await ExportThemeAsync(theme);
+            }
+            catch (Exception ex)
+            {
+                LogError("ExportTheme_Click", ex);
+                ShowStatus("Export failed. See app_error.log for details.", StatusKind.Error);
+            }
         }
 
         private async Task ExportThemeAsync(Core.Theming.ThemeDefinition theme)
@@ -754,6 +880,7 @@ namespace DesktopFences
             _statusTimer.Stop();
             _liveUpdateTimer.Stop();
             _mediaOpacityTimer.Stop();
+            StopSwatchHoverPreview();
 
             try
             {
@@ -823,6 +950,13 @@ namespace DesktopFences
                     RestoreFilesToggle.IsChecked = config.RestoreFilesOnDelete;
                     GhostModeToggle.IsChecked = config.EnableGhostMode;
                     PauseMediaToggle.IsChecked = config.PauseMediaOnRollup;
+                    ThemeMotionToggle.IsChecked = config.EnableThemeMotion;
+                    LockFencesToggle.IsChecked = config.LockFences;
+                    string defaultAlign = Core.FenceTitleLayout.Normalize(config.DefaultTitleAlignment);
+                    DefaultTitleAlignmentDropdown.SelectedItem = DefaultTitleAlignmentDropdown.Items
+                        .OfType<ComboBoxItem>()
+                        .FirstOrDefault(i => string.Equals(i.Tag as string, defaultAlign, StringComparison.OrdinalIgnoreCase))
+                        ?? DefaultTitleAlignmentDropdown.Items.OfType<ComboBoxItem>().FirstOrDefault();
 
                     if (config.Theme != null)
                     {
@@ -862,6 +996,11 @@ namespace DesktopFences
                 bool restoreFiles = RestoreFilesToggle.IsChecked ?? true;
                 bool ghostMode = GhostModeToggle.IsChecked ?? false;
                 bool pauseMedia = PauseMediaToggle.IsChecked ?? true;
+                bool enableMotion = ThemeMotionToggle.IsChecked ?? true;
+                bool lockFences = LockFencesToggle.IsChecked ?? false;
+                string defaultTitleAlign = DefaultTitleAlignmentDropdown.SelectedItem is ComboBoxItem alignItem && alignItem.Tag is string alignTag
+                    ? Core.FenceTitleLayout.Normalize(alignTag)
+                    : Core.FenceTitleAlignment.Left;
                 int animIdx = AnimationDropdown.SelectedIndex >= 0 ? AnimationDropdown.SelectedIndex : 0;
 
                 var selectedTheme = Core.Theming.ThemeCatalog.Get(App.ActiveThemeId);
@@ -871,7 +1010,10 @@ namespace DesktopFences
                     ThemeName = selectedTheme.Name,
                     RollUpAnimation = (Core.AnimationStyle)animIdx,
                     BackgroundMediaPath = MediaFilePathInput.Text,
+                    BackgroundArtworkPath = Core.Theming.ThemeCatalog.ResolveArtworkPath(selectedTheme) ?? "",
+                    SurfaceStyle = selectedTheme.SurfaceStyle ?? "",
                     MediaOpacity = MediaOpacitySlider.Value / 100.0,
+                    PrimaryColor = selectedTheme.Colors.Primary ?? "#0078D7",
                     BackgroundColor = selectedTheme.Colors.Background ?? "#01000000",
                     HeaderColor = selectedTheme.Colors.Header ?? "#22000000",
                     FontColor = selectedTheme.Colors.TextPrimary ?? "#FFFFFFFF",
@@ -886,6 +1028,9 @@ namespace DesktopFences
                     c.RestoreFilesOnDelete = restoreFiles;
                     c.EnableGhostMode = ghostMode;
                     c.PauseMediaOnRollup = pauseMedia;
+                    c.EnableThemeMotion = enableMotion;
+                    c.LockFences = lockFences;
+                    c.DefaultTitleAlignment = defaultTitleAlign;
                     c.ThemeId = selectedTheme.Id;
                     c.Theme = newTheme;
                 });
@@ -897,6 +1042,9 @@ namespace DesktopFences
                 }
 
                 App.PauseMediaOnRollup = pauseMedia;
+                App.EnableThemeMotion = enableMotion;
+                App.SetLockFences(lockFences, persist: false);
+                App.DefaultTitleAlignment = defaultTitleAlign;
 
                 foreach (Window window in Application.Current.Windows)
                 {
@@ -906,6 +1054,7 @@ namespace DesktopFences
                         fence.UpdateGlobalGhostMode(ghostMode);
                         fence.UpdateRestoreFilesOnDelete(restoreFiles);
                         fence.ApplyTheme(newTheme);
+                        fence.RefreshThemeMotion();
                     }
                 }
 
@@ -942,6 +1091,45 @@ namespace DesktopFences
             {
                 LogError("SaveGlobalSettings", ex);
                 ShowStatus("Could not save settings.", StatusKind.Error);
+            }
+        }
+
+        private async void ApplyTitleAlignmentAll_Click(object sender, RoutedEventArgs e)
+        {
+            try
+            {
+                string targetAlignment = DefaultTitleAlignmentDropdown.SelectedItem is ComboBoxItem alignItem && alignItem.Tag is string alignTag
+                    ? Core.FenceTitleLayout.Normalize(alignTag)
+                    : Core.FenceTitleAlignment.Left;
+
+                App.DefaultTitleAlignment = targetAlignment;
+                await ConfigStore.UpdateAsync(c => c.DefaultTitleAlignment = targetAlignment);
+
+                foreach (Window w in Application.Current.Windows)
+                {
+                    if (w is MainWindow fence && !fence.IsPendingDeletion)
+                    {
+                        fence.FenceTitleAlignment = targetAlignment;
+                        fence.DashboardSaveAndRefresh();
+                    }
+                }
+
+                if (_currentlySelectedFence is not null)
+                {
+                    _isLoadingFenceData = true;
+                    TitleAlignmentDropdown.SelectedItem = TitleAlignmentDropdown.Items
+                        .OfType<ComboBoxItem>()
+                        .FirstOrDefault(i => string.Equals(i.Tag as string, targetAlignment, StringComparison.OrdinalIgnoreCase))
+                        ?? TitleAlignmentDropdown.Items.OfType<ComboBoxItem>().FirstOrDefault();
+                    _isLoadingFenceData = false;
+                }
+
+                ShowStatus($"Applied {targetAlignment.ToLowerInvariant()} title alignment to all fences.", StatusKind.Success);
+            }
+            catch (Exception ex)
+            {
+                LogError("ApplyTitleAlignmentAll", ex);
+                ShowStatus("Could not apply title alignment to all fences.", StatusKind.Error);
             }
         }
 
@@ -985,6 +1173,42 @@ namespace DesktopFences
                 LogError("RestoreLayout", ex);
                 ShowStatus("Could not restore layout snapshot.", StatusKind.Error);
             }
+        }
+
+        internal void SyncLockStateFromApp(bool locked)
+        {
+            if (LockFencesToggle is null) return;
+            bool wasLoading = _isLoadingFenceData;
+            _isLoadingFenceData = true;
+            try { LockFencesToggle.IsChecked = locked; }
+            finally { _isLoadingFenceData = wasLoading; }
+        }
+
+        internal void SyncTitleAlignmentFromFence(MainWindow? changedFence, string? newDefaultAlignment = null)
+        {
+            bool wasLoading = _isLoadingFenceData;
+            _isLoadingFenceData = true;
+            try
+            {
+                if (!string.IsNullOrWhiteSpace(newDefaultAlignment) && DefaultTitleAlignmentDropdown is not null)
+                {
+                    DefaultTitleAlignmentDropdown.SelectedItem = DefaultTitleAlignmentDropdown.Items
+                        .OfType<ComboBoxItem>()
+                        .FirstOrDefault(i => string.Equals(i.Tag as string, newDefaultAlignment, StringComparison.OrdinalIgnoreCase))
+                        ?? DefaultTitleAlignmentDropdown.Items.OfType<ComboBoxItem>().FirstOrDefault();
+                }
+
+                if (TitleAlignmentDropdown is not null &&
+                    _currentlySelectedFence is not null &&
+                    (changedFence is null || ReferenceEquals(changedFence, _currentlySelectedFence)))
+                {
+                    TitleAlignmentDropdown.SelectedItem = TitleAlignmentDropdown.Items
+                        .OfType<ComboBoxItem>()
+                        .FirstOrDefault(i => string.Equals(i.Tag as string, _currentlySelectedFence.FenceTitleAlignment, StringComparison.OrdinalIgnoreCase))
+                        ?? TitleAlignmentDropdown.Items.OfType<ComboBoxItem>().FirstOrDefault();
+                }
+            }
+            finally { _isLoadingFenceData = wasLoading; }
         }
 
         internal void RefreshFences(MainWindow? selectFence = null)
@@ -1045,6 +1269,11 @@ namespace DesktopFences
                 _currentlySelectedFence = fence;
                 _isLoadingFenceData = true;
                 TitleInput.Text = fence.FenceTitle;
+                TitleAlignmentDropdown.SelectedItem = TitleAlignmentDropdown.Items
+                    .OfType<ComboBoxItem>()
+                    .FirstOrDefault(i => string.Equals(i.Tag as string, fence.FenceTitleAlignment,
+                                                       StringComparison.OrdinalIgnoreCase))
+                    ?? TitleAlignmentDropdown.Items.OfType<ComboBoxItem>().FirstOrDefault();
                 AutoSortInput.Text = fence.AutoSortExtensions;
                 EnableSearchToggle.IsChecked = fence.ShowSearch;
                 PresetDropdown.SelectedIndex = 0;
@@ -1246,6 +1475,8 @@ namespace DesktopFences
             if (_currentlySelectedFence is not null && !_currentlySelectedFence.IsPendingDeletion && !_isLoadingFenceData)
             {
                 _currentlySelectedFence.FenceTitle = TitleInput.Text;
+                if (TitleAlignmentDropdown.SelectedItem is ComboBoxItem selectedAlign && selectedAlign.Tag is string alignKey)
+                    _currentlySelectedFence.FenceTitleAlignment = alignKey;
                 _currentlySelectedFence.AutoSortExtensions = AutoSortInput.Text;
                 _currentlySelectedFence.ShowSearch = EnableSearchToggle.IsChecked ?? true;
                 _currentlySelectedFence.UpdateSearchVisibility();
@@ -1335,20 +1566,28 @@ namespace DesktopFences
             catch (Exception ex) { LogError("OpenGitHub_Click", ex); }
         }
 
-        private static void ApplyMediaToOpenFences(Core.Theming.ThemeDefinition theme, string? mediaPath, double opacity)
+        private void ApplyMediaToOpenFences(Core.Theming.ThemeDefinition theme, string? mediaPath, double opacity)
         {
             try
             {
+                int animIdx = AnimationDropdown is not null && AnimationDropdown.SelectedIndex >= 0
+                    ? Math.Clamp(AnimationDropdown.SelectedIndex, 0, 3)
+                    : 0;
+
                 var legacy = new Core.ThemeSettings
                 {
                     ThemeName = theme.Name,
+                    PrimaryColor = theme.Colors.Primary ?? "",
                     BackgroundColor = theme.Colors.Background ?? "",
                     HeaderColor = theme.Colors.Header ?? "",
                     FontColor = theme.Colors.TextPrimary ?? "",
                     SecondaryFontColor = theme.Colors.TextSecondary ?? "",
                     AccentColor = theme.Colors.Accent ?? "",
                     BackgroundMediaPath = mediaPath ?? "",
-                    MediaOpacity = opacity
+                    BackgroundArtworkPath = Core.Theming.ThemeCatalog.ResolveArtworkPath(theme) ?? "",
+                    SurfaceStyle = theme.SurfaceStyle ?? "",
+                    MediaOpacity = opacity,
+                    RollUpAnimation = (Core.AnimationStyle)animIdx
                 };
 
                 foreach (Window w in Application.Current.Windows)
@@ -1375,94 +1614,10 @@ namespace DesktopFences
                 LoopResolveCache.TryRemove(cacheKey, out _);
             }
 
-            string? resolved = ResolveThemeLoopCore(theme);
+            string? resolved = Core.Theming.ThemeCatalog.ResolveLoopPath(theme);
             if (LoopResolveCache.Count < 128)
                 LoopResolveCache[cacheKey] = resolved;
             return resolved;
-        }
-
-        private static string? ResolveThemeLoopCore(Core.Theming.ThemeDefinition theme)
-        {
-            try
-            {
-                string baseDir = AppDomain.CurrentDomain.BaseDirectory;
-                string loopsDir = Path.Combine(baseDir, "Assets", "Loops");
-
-                if (!string.IsNullOrWhiteSpace(theme.LoopFile))
-                {
-                    string safeLoopFile = Path.GetFileName(theme.LoopFile);
-                    string userMediaPath = Path.Combine(Core.Theming.ThemeCatalog.UserThemeFolder, "media", safeLoopFile);
-                    if (File.Exists(userMediaPath)) return userMediaPath;
-
-                    string builtinLoopPath = Path.Combine(loopsDir, safeLoopFile);
-                    if (File.Exists(builtinLoopPath)) return builtinLoopPath;
-                }
-
-                if (!Directory.Exists(loopsDir)) return null;
-
-                foreach (string candidate in new[] { theme.Id, theme.Id.Replace('-', '_') })
-                {
-                    string path = Path.Combine(loopsDir, candidate + ".mp4");
-                    if (File.Exists(path)) return path;
-                }
-
-                return BorrowNearestLoop(theme, loopsDir);
-            }
-            catch (Exception ex) { LogError("ResolveThemeLoop", ex); return null; }
-        }
-
-        private static string? BorrowNearestLoop(Core.Theming.ThemeDefinition theme, string loopFolder)
-        {
-            try
-            {
-                if (!Core.Theming.ThemeEngine.TryParseColor(theme.Colors.Background, out Color bg) ||
-                    !Core.Theming.ThemeEngine.TryParseColor(theme.Colors.Accent, out Color accent))
-                    return null;
-
-                var bgLab = Core.Theming.ColorSpace.RgbToOklab(bg.R, bg.G, bg.B);
-                var accLab = Core.Theming.ColorSpace.RgbToOklab(accent.R, accent.G, accent.B);
-
-                string? best = null;
-                double bestDistance = double.MaxValue;
-
-                foreach (var candidate in Core.Theming.ThemeCatalog.Themes)
-                {
-                    if (!candidate.IsBuiltIn) continue;
-                    if (string.Equals(candidate.Id, theme.Id, StringComparison.OrdinalIgnoreCase)) continue;
-
-                    string path = Path.Combine(loopFolder, candidate.Id + ".mp4");
-                    if (!File.Exists(path))
-                    {
-                        path = Path.Combine(loopFolder, candidate.Id.Replace('-', '_') + ".mp4");
-                        if (!File.Exists(path)) continue;
-                    }
-
-                    if (!Core.Theming.ThemeEngine.TryParseColor(candidate.Colors.Background, out Color cbg) ||
-                        !Core.Theming.ThemeEngine.TryParseColor(candidate.Colors.Accent, out Color cacc))
-                        continue;
-
-                    var cbgLab = Core.Theming.ColorSpace.RgbToOklab(cbg.R, cbg.G, cbg.B);
-                    var caccLab = Core.Theming.ColorSpace.RgbToOklab(cacc.R, cacc.G, cacc.B);
-
-                    double distance = OklabDistance(bgLab, cbgLab) * 2.0
-                                    + OklabDistance(accLab, caccLab);
-
-                    if (distance < bestDistance) { bestDistance = distance; best = path; }
-                }
-
-                if (best is not null)
-                    Core.Theming.ThemeLog.Info("ResolveThemeLoop",
-                        $"'{theme.Id}' ships no loop; borrowing {Path.GetFileName(best)} (distance {bestDistance:F3})");
-
-                return best;
-            }
-            catch (Exception ex) { LogError("BorrowNearestLoop", ex); return null; }
-        }
-
-        private static double OklabDistance((double L, double a, double b) x, (double L, double a, double b) y)
-        {
-            double dL = x.L - y.L, da = x.a - y.a, db = x.b - y.b;
-            return Math.Sqrt(dL * dL + da * da + db * db);
         }
 
         private uint? ResolveCurrentMonitorIndex()
@@ -1561,7 +1716,7 @@ namespace DesktopFences
             _autoSaveArmed = true;
 
             foreach (var toggle in new[] { StartupToggle, TaskbarToggle, RestoreFilesToggle,
-                                           GhostModeToggle, PauseMediaToggle })
+                                           GhostModeToggle, PauseMediaToggle, LockFencesToggle, ThemeMotionToggle })
             {
                 toggle.Checked   += (_, _) => _ = AutoSaveGlobalAsync();
                 toggle.Unchecked += (_, _) => _ = AutoSaveGlobalAsync();
@@ -1569,6 +1724,8 @@ namespace DesktopFences
 
             EnableSearchToggle.Checked   += (_, _) => AutoSaveFence();
             EnableSearchToggle.Unchecked += (_, _) => AutoSaveFence();
+            TitleAlignmentDropdown.SelectionChanged       += (_, _) => AutoSaveFence();
+            DefaultTitleAlignmentDropdown.SelectionChanged += (_, _) => _ = AutoSaveGlobalAsync();
             SortDropdown.SelectionChanged      += (_, _) => AutoSaveFence();
             GhostModeDropdown.SelectionChanged += (_, _) => AutoSaveFence();
             AnimationDropdown.SelectionChanged += (_, _) => _ = AutoSaveGlobalAsync();
@@ -1606,8 +1763,8 @@ namespace DesktopFences
         private static readonly NavEntry[] NavEntries =
         [
             new("AboutGrid",       "Home",       Wpf.Ui.Controls.SymbolRegular.Home24,     "about version support donate coffee"),
-            new("GeneralGrid",     "General",    Wpf.Ui.Controls.SymbolRegular.Settings24, "startup windows taskbar ghost mode delete restore layout snapshot media pause"),
-            new("FencesGrid",      "Fences",     Wpf.Ui.Controls.SymbolRegular.Board24,    "fence name title sort ghost search auto organise colour color opacity hue background video delete"),
+            new("GeneralGrid",     "General",    Wpf.Ui.Controls.SymbolRegular.Settings24, "startup windows taskbar ghost mode delete restore layout snapshot media pause lock position resize title alignment left center right"),
+            new("FencesGrid",      "Fences",     Wpf.Ui.Controls.SymbolRegular.Board24,    "fence name title alignment left center right sort ghost search auto organise colour color opacity hue background video delete"),
             new("ThemeEditorGrid", "Themes",     Wpf.Ui.Controls.SymbolRegular.Color24,    "theme colour color dark light contrast accessibility import export animation motion"),
             new("HowToGrid",       "How to use", Wpf.Ui.Controls.SymbolRegular.Question24, "help guide shortcuts keyboard zen portal tabs merge"),
             new("FeedbackGrid",    "Feedback",   Wpf.Ui.Controls.SymbolRegular.Mail24,     "feedback bug question suggestion contact"),
@@ -1696,6 +1853,9 @@ namespace DesktopFences
 
         public void SwitchToTab(string tag)
         {
+            if (tag != "ThemeEditorGrid")
+                StopSwatchHoverPreview();
+
             foreach (var kv in _pages)
                 if (kv.Value is not null)
                     kv.Value.Visibility = kv.Key == tag ? Visibility.Visible : Visibility.Collapsed;

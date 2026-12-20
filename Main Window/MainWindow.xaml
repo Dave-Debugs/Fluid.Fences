@@ -194,16 +194,26 @@
                 Grid.ColumnSpan="3"
                 IsHitTestVisible="False"
                 SizeChanged="BackgroundMediaHost_SizeChanged"
-                Visibility="{Binding Visibility, ElementName=BackgroundMedia}">
+                Visibility="Collapsed">
                 <Grid.Clip>
                     <RectangleGeometry x:Name="BackgroundMediaClip" RadiusX="8" RadiusY="8" />
                 </Grid.Clip>
+                <Image
+                    x:Name="BackgroundArtwork"
+                    HorizontalAlignment="Left"
+                    VerticalAlignment="Top"
+                    Stretch="Uniform"
+                    RenderOptions.BitmapScalingMode="HighQuality"
+                    Visibility="Collapsed" />
                 <MediaElement
                     x:Name="BackgroundMedia"
+                    HorizontalAlignment="Left"
+                    VerticalAlignment="Top"
                     LoadedBehavior="Manual"
                     UnloadedBehavior="Manual"
-                    Stretch="UniformToFill"
+                    Stretch="Uniform"
                     IsMuted="True"
+                    MediaOpened="BackgroundMedia_MediaOpened"
                     MediaEnded="BackgroundMedia_MediaEnded"
                     MediaFailed="BackgroundMedia_MediaFailed"
                     Visibility="Collapsed" />
@@ -244,6 +254,13 @@
                             Header="Roll-up Fence"
                             Icon="{ui:SymbolIcon Symbol=ChevronUp24}" />
 
+                        <MenuItem
+                            x:Name="MenuLockFences"
+                            Click="Menu_LockFences_Click"
+                            Header="Lock Fences"
+                            IsCheckable="True"
+                            Icon="{ui:SymbolIcon Symbol=LockClosed24}" />
+
                         <MenuItem x:Name="MenuView" Header="View">
                             <MenuItem.Icon>
                                 <ui:SymbolIcon Symbol="Eye24" />
@@ -260,6 +277,13 @@
                                 <MenuItem x:Name="MenuSortByDateMod" Click="Menu_Sort_Click" Header="Date Modified" Tag="DateMod" />
                                 <MenuItem x:Name="MenuSortByDateCre" Click="Menu_Sort_Click" Header="Date Created" Tag="DateCre" />
                             </MenuItem>
+                            <MenuItem x:Name="MenuTitleAlignment" Header="Title Alignment">
+                                <MenuItem x:Name="MenuTitleAlignLeft" Click="Menu_TitleAlignment_Click" Header="Left" Tag="Left" />
+                                <MenuItem x:Name="MenuTitleAlignCenter" Click="Menu_TitleAlignment_Click" Header="Center" Tag="Center" />
+                                <MenuItem x:Name="MenuTitleAlignRight" Click="Menu_TitleAlignment_Click" Header="Right" Tag="Right" />
+                                <Separator />
+                                <MenuItem x:Name="MenuTitleAlignApplyAll" Click="Menu_TitleAlignmentApplyAll_Click" Header="Apply to All Fences" />
+                            </MenuItem>
                         </MenuItem>
 
                         <Separator />
@@ -270,16 +294,14 @@
                     </ContextMenu>
                 </Border.ContextMenu>
 
-                <Grid x:Name="HeaderGrid">
-                    <StackPanel
+                <Grid x:Name="HeaderGrid" SizeChanged="HeaderGrid_SizeChanged">
+                    <Grid
                         x:Name="TitleStack"
-                        Margin="15,0"
+                        Margin="25,0,76,0"
                         HorizontalAlignment="Left"
-                        VerticalAlignment="Center"
-                        Orientation="Horizontal">
+                        VerticalAlignment="Center">
                         <TextBlock
                             x:Name="TitleText"
-                            Margin="10,0,10,0"
                             VerticalAlignment="Center"
                             FontFamily="{DynamicResource CustomFontFamily}"
                             FontSize="12"
@@ -287,7 +309,7 @@
                             Foreground="{DynamicResource CustomTextPrimaryBrush}"
                             TextTrimming="CharacterEllipsis"
                             MouseLeftButtonDown="TitleText_MouseLeftButtonDown" />
-                    </StackPanel>
+                    </Grid>
 
                     <StackPanel
                         HorizontalAlignment="Right"
@@ -429,103 +451,100 @@
                 </ScrollViewer>
             </Grid>
 
-            <Rectangle
+            <Grid
+                x:Name="ResizeHandlesHost"
                 Grid.Row="0"
                 Grid.RowSpan="3"
                 Grid.Column="0"
                 Grid.ColumnSpan="3"
-                Width="8"
-                HorizontalAlignment="Left"
-                Panel.ZIndex="1000"
-                Cursor="SizeWE"
-                Fill="Transparent"
-                MouseLeftButtonDown="Resize_Left" />
-            <Rectangle
-                Grid.Row="0"
-                Grid.RowSpan="3"
-                Grid.Column="0"
-                Grid.ColumnSpan="3"
-                Width="8"
-                HorizontalAlignment="Right"
-                Panel.ZIndex="1000"
-                Cursor="SizeWE"
-                Fill="Transparent"
-                MouseLeftButtonDown="Resize_Right" />
-            <Rectangle
-                Grid.Row="0"
-                Grid.RowSpan="3"
-                Grid.Column="0"
-                Grid.ColumnSpan="3"
-                Height="8"
-                VerticalAlignment="Top"
-                Panel.ZIndex="1000"
-                Cursor="SizeNS"
-                Fill="Transparent"
-                MouseLeftButtonDown="Resize_Top" />
-            <Rectangle
-                Grid.Row="0"
-                Grid.RowSpan="3"
-                Grid.Column="0"
-                Grid.ColumnSpan="3"
-                Height="8"
-                VerticalAlignment="Bottom"
-                Panel.ZIndex="1000"
-                Cursor="SizeNS"
-                Fill="Transparent"
-                MouseLeftButtonDown="Resize_Bottom" />
+                Panel.ZIndex="1000">
+                <Rectangle
+                    Width="8"
+                    HorizontalAlignment="Left"
+                    Cursor="SizeWE"
+                    Fill="Transparent"
+                    MouseLeftButtonDown="Resize_Left" />
+                <Rectangle
+                    Width="8"
+                    HorizontalAlignment="Right"
+                    Cursor="SizeWE"
+                    Fill="Transparent"
+                    MouseLeftButtonDown="Resize_Right" />
+                <Rectangle
+                    Height="8"
+                    VerticalAlignment="Top"
+                    Cursor="SizeNS"
+                    Fill="Transparent"
+                    MouseLeftButtonDown="Resize_Top" />
+                <Rectangle
+                    Height="8"
+                    VerticalAlignment="Bottom"
+                    Cursor="SizeNS"
+                    Fill="Transparent"
+                    MouseLeftButtonDown="Resize_Bottom" />
 
-            <Rectangle
+                <Rectangle
+                    Width="14"
+                    Height="14"
+                    HorizontalAlignment="Left"
+                    VerticalAlignment="Top"
+                    Panel.ZIndex="1"
+                    Cursor="SizeNWSE"
+                    Fill="Transparent"
+                    MouseLeftButtonDown="Resize_TopLeft" />
+                <Rectangle
+                    Width="14"
+                    Height="14"
+                    HorizontalAlignment="Right"
+                    VerticalAlignment="Top"
+                    Panel.ZIndex="1"
+                    Cursor="SizeNESW"
+                    Fill="Transparent"
+                    MouseLeftButtonDown="Resize_TopRight" />
+                <Rectangle
+                    Width="14"
+                    Height="14"
+                    HorizontalAlignment="Left"
+                    VerticalAlignment="Bottom"
+                    Panel.ZIndex="1"
+                    Cursor="SizeNESW"
+                    Fill="Transparent"
+                    MouseLeftButtonDown="Resize_BottomLeft" />
+                <Rectangle
+                    Width="14"
+                    Height="14"
+                    HorizontalAlignment="Right"
+                    VerticalAlignment="Bottom"
+                    Panel.ZIndex="1"
+                    Cursor="SizeNWSE"
+                    Fill="Transparent"
+                    MouseLeftButtonDown="Resize_BottomRight" />
+            </Grid>
+            <Border
+                x:Name="SurfaceRimBorder"
                 Grid.Row="0"
                 Grid.RowSpan="3"
                 Grid.Column="0"
                 Grid.ColumnSpan="3"
-                Width="14"
-                Height="14"
-                HorizontalAlignment="Left"
+                CornerRadius="{DynamicResource CustomCornerRadius}"
+                BorderThickness="1"
+                Panel.ZIndex="998"
+                IsHitTestVisible="False"
+                SnapsToDevicePixels="True"
+                Visibility="Collapsed" />
+            <Border
+                x:Name="SurfaceTopSheen"
+                Grid.Row="0"
+                Grid.RowSpan="3"
+                Grid.Column="0"
+                Grid.ColumnSpan="3"
+                Height="1"
                 VerticalAlignment="Top"
-                Panel.ZIndex="1001"
-                Cursor="SizeNWSE"
-                Fill="Transparent"
-                MouseLeftButtonDown="Resize_TopLeft" />
-            <Rectangle
-                Grid.Row="0"
-                Grid.RowSpan="3"
-                Grid.Column="0"
-                Grid.ColumnSpan="3"
-                Width="14"
-                Height="14"
-                HorizontalAlignment="Right"
-                VerticalAlignment="Top"
-                Panel.ZIndex="1001"
-                Cursor="SizeNESW"
-                Fill="Transparent"
-                MouseLeftButtonDown="Resize_TopRight" />
-            <Rectangle
-                Grid.Row="0"
-                Grid.RowSpan="3"
-                Grid.Column="0"
-                Grid.ColumnSpan="3"
-                Width="14"
-                Height="14"
-                HorizontalAlignment="Left"
-                VerticalAlignment="Bottom"
-                Panel.ZIndex="1001"
-                Cursor="SizeNESW"
-                Fill="Transparent"
-                MouseLeftButtonDown="Resize_BottomLeft" />
-            <Rectangle
-                Grid.Row="0"
-                Grid.RowSpan="3"
-                Grid.Column="0"
-                Grid.ColumnSpan="3"
-                Width="14"
-                Height="14"
-                HorizontalAlignment="Right"
-                VerticalAlignment="Bottom"
-                Panel.ZIndex="1001"
-                Cursor="SizeNWSE"
-                Fill="Transparent"
-                MouseLeftButtonDown="Resize_BottomRight" />
+                Margin="12,1,12,0"
+                Panel.ZIndex="999"
+                IsHitTestVisible="False"
+                Opacity="0.45"
+                Visibility="Collapsed" />
         </Grid>
     </Border>
 </Window>

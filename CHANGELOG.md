@@ -5,6 +5,33 @@ All notable changes to Fluid Fences are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.5.0] - 2026-12-20
+
+### TL;DR
+- **37 Widescreen 16:9 Animated Themes**: Replaced the older procedural loops with 37 dark and light 16:9 animated scenes with paired static hero artwork, surface rim styles, and WCAG-checked color palettes.
+- **Full Video Visible at Any Fence Size**: Background animations scale proportionally inside wide, tall, square, or edge-docked fences with feathered edges so nothing gets cropped off screen.
+- **Live Hover Previews in Settings**: Hover any theme card in Settings -> Themes to preview its animated video loop inside the gallery before applying it.
+- **Lock Fences & Title Alignment**: Lock fence positions/resizes/merges globally, and align fence titles Left, Center, or Right per fence or across all fences.
+
+### Added
+- Added 37 widescreen `16:9` (`960x540`, `24` fps, H.264 Main `yuv420p`) animated themes with paired static hero artworks, surface rim chrome (`LiquidGlass`, `Lacquer`, `Porcelain`, `Obsidian`, `Prism`), and WCAG-audited dark and light color tokens (`abyssal-biolume`, `alabaster-caustics`, `amethyst-geode`, `aurora-fjord`, `bioluminescent-mangrove`, `bonsai-fireflies`, `celadon-incense`, `celestial-astrolabe`, `champagne-travertine`, `crimson-lacquer`, `cyber-terrarium`, `deep-reef-kelp`, `desert-dune-mirage`, `dichroic-obsidian`, `ember-hearth`, `emerald-conservatory`, `glacial-lava`, `horology-brass`, `iridescent-opal`, `kintsugi-noir`, `kyoto-matcha`, `kyoto-rain`, `liquid-mercury`, `lofi-neon-window`, `nixie-chronograph`, `nordic-glacier`, `onsen-moonlight`, `prismatic-caustics`, `rose-quartz-silk`, `sakura-porcelain`, `snowy-pine-cabin`, `solar-corona`, `sumi-mist`, `sunlit-limestone`, `synth-monolith`, `velvet-amethyst`, `volcanic-basalt`).
+- Added `FenceTitleLayout` and per-fence `TitleAlignment` (`Left`, `Center`, `Right`) under `View -> Title Alignment` and `Settings -> Fences`, plus a global default and `Apply to all` button under `Settings -> General`.
+- Added global `Lock Fences` toggle (`GlobalConfig.LockFences`, `App.SetLockFences`) in the tray menu, fence context menu, and `Settings -> General` to block dragging, resizing, `Ctrl + Arrow` edge snapping, and header merging while keeping roll-up and tab switching active.
+- Added `BackgroundMediaLayout` (`Compute`, `ResolveHorizontalAnchor`, `CreateFeatherMask`) to fit widescreen and custom background videos proportionally within the visible fence body (accounting for top, bottom, left, or right docked headers) with cached frozen `LinearGradientBrush` opacity feathering.
+- Added live animated hover video previews to `ThemeSwatchTemplate` in `SettingsWindow` using a single reusable `MediaElement` attached on `MouseEnter` and torn down on `MouseLeave`, tab switch, catalog reload, and window close.
+- Added `ThemeCatalog.ResolveLoopPath` (with Oklab nearest-theme loop fallback for loop-less custom themes), `ThemeCatalog.RetiredBuiltinIds` auto-purge/migration (`dichroic-obsidian` default), Inno Setup `2.5.0` packaging (`installer/FluidFences.iss`), and expanded xUnit tests (`169` passing tests).
+
+### Changed
+- Retired the 30 older procedural loop themes in favor of the 37 widescreen 16:9 animated scenes, automatically migrating saved `v2.4.2` retired theme IDs and missing loop paths to `dichroic-obsidian` and removing stale `%LOCALAPPDATA%\DesktopFences\Themes` copies on reload.
+- Simplified the Themes gallery filter to `All`, `Dark`, and `Light` (removing the duplicate `New Collection` section), removed the `LIVE` corner badge from theme cards, aligned artwork to the right inside gallery cards, and expanded theme search to match `Collection` and `Description`.
+- Updated `installer/FluidFences.iss` to remove stale `{app}\Assets\Loops\*.mp4` and `{app}\Assets\Artwork\*.jpg` files during in-place upgrades from `v2.4.2`.
+
+### Fixed
+- Fixed fresh installs and uninitialized configs loading fences with an empty `BackgroundMediaPath` until Settings was opened and a theme was manually clicked.
+- Fixed `ApplyMediaToOpenFences` in `SettingsWindow` resetting `RollUpAnimation` back to `Smooth` whenever a theme or media opacity slider changed.
+- Fixed `ApplyThemeById` and `PersistThemeIdAsync` retaining stale `BackgroundMediaPath` values when switching to a theme with no media loop, synchronized selection clearing across `DarkThemeGallery` and `LightThemeGallery`, and guarded `BackgroundMedia_MediaEnded` against resuming playback while rolled up with `PauseMediaOnRollup` enabled.
+- Fixed frozen brush modification crashes during animated theme transitions (`ThemeEngine.UpdateTransitionBrush`).
+
 ## [2.4.2] - 2026-12-06
 
 ### TL;DR

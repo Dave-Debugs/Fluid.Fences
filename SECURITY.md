@@ -6,8 +6,8 @@ Current list of versions being supported with security updates.
 
 | Version | Supported |
 | ------------ | --------- |
-| 2.4.2 (2.4.x)| Yes       |
-| < 2.4        | No        |
+| 2.5.0 (2.5.x)| Yes       |
+| < 2.5        | No        |
 
 ## Security Hardening in v2.4.2
 

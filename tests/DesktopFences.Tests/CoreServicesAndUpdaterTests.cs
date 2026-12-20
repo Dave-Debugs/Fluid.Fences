@@ -374,5 +374,129 @@ public class CoreServicesAndUpdaterTests
             bw.Write((ushort)value.Length);
             bw.Write(Encoding.Unicode.GetBytes(value));
         }
+
+        [Theory]
+        [InlineData("Left", "Left")]
+        [InlineData("left", "Left")]
+        [InlineData("Center", "Center")]
+        [InlineData("center", "Center")]
+        [InlineData("Centre", "Center")]
+        [InlineData("Right", "Right")]
+        [InlineData("  RIGHT ", "Right")]
+        [InlineData(null, "Left")]
+        [InlineData("", "Left")]
+        [InlineData("InvalidValue", "Left")]
+        public void FenceTitleLayout_Normalize_NormalizesExpectedValues(string? raw, string expected)
+        {
+            DesktopFences.Core.FenceTitleLayout.Normalize(raw).Should().Be(expected);
+        }
+
+        [Fact]
+        public void FenceTitleLayout_Compute_RespectsAlignmentAndButtonClearance()
+        {
+            var leftWithSearch = DesktopFences.Core.FenceTitleLayout.Compute("Left", showSearch: true, availableWidth: 420);
+            leftWithSearch.HorizontalAlignment.Should().Be(System.Windows.HorizontalAlignment.Left);
+            leftWithSearch.TextAlignment.Should().Be(System.Windows.TextAlignment.Left);
+            leftWithSearch.Margin.Left.Should().Be(DesktopFences.Core.FenceTitleLayout.LeftInset);
+            leftWithSearch.Margin.Right.Should().Be(DesktopFences.Core.FenceTitleLayout.RightClearanceWithSearch);
+
+            var centerWithSearch = DesktopFences.Core.FenceTitleLayout.Compute("Center", showSearch: true, availableWidth: 420);
+            centerWithSearch.HorizontalAlignment.Should().Be(System.Windows.HorizontalAlignment.Center);
+            centerWithSearch.TextAlignment.Should().Be(System.Windows.TextAlignment.Center);
+            centerWithSearch.Margin.Left.Should().Be(DesktopFences.Core.FenceTitleLayout.RightClearanceWithSearch);
+            centerWithSearch.Margin.Right.Should().Be(DesktopFences.Core.FenceTitleLayout.RightClearanceWithSearch);
+
+            var centerNarrow = DesktopFences.Core.FenceTitleLayout.Compute("Center", showSearch: true, availableWidth: 160);
+            centerNarrow.Margin.Left.Should().BeLessThan(centerNarrow.Margin.Right);
+            centerNarrow.Margin.Left.Should().BeGreaterThanOrEqualTo(DesktopFences.Core.FenceTitleLayout.MinSideInset);
+            centerNarrow.Margin.Right.Should().Be(DesktopFences.Core.FenceTitleLayout.RightClearanceWithSearch);
+
+            var centerAtThreshold = DesktopFences.Core.FenceTitleLayout.Compute("Center", showSearch: true, availableWidth: 224);
+            centerAtThreshold.Margin.Left.Should().Be(DesktopFences.Core.FenceTitleLayout.RightClearanceWithSearch);
+
+            var centerBelowThreshold = DesktopFences.Core.FenceTitleLayout.Compute("Center", showSearch: true, availableWidth: 223);
+            centerBelowThreshold.Margin.Left.Should().Be(75);
+
+            var centerZeroWidth = DesktopFences.Core.FenceTitleLayout.Compute("Center", showSearch: true, availableWidth: 0);
+            centerZeroWidth.Margin.Left.Should().Be(DesktopFences.Core.FenceTitleLayout.RightClearanceWithSearch);
+
+            var centerNaNWidth = DesktopFences.Core.FenceTitleLayout.Compute("Center", showSearch: true, availableWidth: double.NaN);
+            centerNaNWidth.Margin.Left.Should().Be(DesktopFences.Core.FenceTitleLayout.RightClearanceWithSearch);
+
+            var rightNoSearch = DesktopFences.Core.FenceTitleLayout.Compute("Right", showSearch: false, availableWidth: 420);
+            rightNoSearch.HorizontalAlignment.Should().Be(System.Windows.HorizontalAlignment.Right);
+            rightNoSearch.TextAlignment.Should().Be(System.Windows.TextAlignment.Right);
+            rightNoSearch.Margin.Right.Should().Be(DesktopFences.Core.FenceTitleLayout.RightClearanceWithoutSearch);
+        }
+
+        [Theory]
+        [InlineData("Left")]
+        [InlineData("Center")]
+        [InlineData("Right")]
+        public void FenceData_And_GlobalConfig_TitleAlignment_RoundTripsViaSourceGeneratedJson(string alignment)
+        {
+            var fence = new FenceData
+            {
+                Title = "Daves Stuff",
+                TitleAlignment = alignment
+            };
+
+            string fenceJson = System.Text.Json.JsonSerializer.Serialize(
+                fence, DesktopFences.Core.AppJsonWriteContext.Default.FenceData);
+            var roundTrippedFence = System.Text.Json.JsonSerializer.Deserialize(
+                fenceJson, DesktopFences.Core.AppJsonReadContext.Default.FenceData);
+
+            roundTrippedFence.Should().NotBeNull();
+            roundTrippedFence!.TitleAlignment.Should().Be(alignment);
+
+            var global = new GlobalConfig
+            {
+                DefaultTitleAlignment = alignment
+            };
+
+            string globalJson = System.Text.Json.JsonSerializer.Serialize(
+                global, DesktopFences.Core.AppJsonWriteContext.Default.GlobalConfig);
+            var roundTrippedGlobal = System.Text.Json.JsonSerializer.Deserialize(
+                globalJson, DesktopFences.Core.AppJsonReadContext.Default.GlobalConfig);
+
+            roundTrippedGlobal.Should().NotBeNull();
+            roundTrippedGlobal!.DefaultTitleAlignment.Should().Be(alignment);
+        }
+
+        [Fact]
+        public void FenceData_And_GlobalConfig_LegacyJsonWithoutTitleAlignment_DefaultsToLeft()
+        {
+            var legacyFence = System.Text.Json.JsonSerializer.Deserialize(
+                """{"Title":"Random","Width":300,"Height":35}""",
+                DesktopFences.Core.AppJsonReadContext.Default.FenceData);
+            legacyFence.Should().NotBeNull();
+            legacyFence!.TitleAlignment.Should().Be("Left");
+
+            var legacyGlobal = System.Text.Json.JsonSerializer.Deserialize(
+                """{"FirstRunComplete":true}""",
+                DesktopFences.Core.AppJsonReadContext.Default.GlobalConfig);
+            legacyGlobal.Should().NotBeNull();
+            legacyGlobal!.DefaultTitleAlignment.Should().Be("Left");
+            legacyGlobal.LockFences.Should().BeFalse();
+        }
+
+        [Theory]
+        [InlineData(true)]
+        [InlineData(false)]
+        public void GlobalConfig_LockFences_RoundTripsViaSourceGeneratedJson(bool locked)
+        {
+            var global = new GlobalConfig
+            {
+                LockFences = locked
+            };
+
+            string json = System.Text.Json.JsonSerializer.Serialize(
+                global, DesktopFences.Core.AppJsonWriteContext.Default.GlobalConfig);
+            var roundTripped = System.Text.Json.JsonSerializer.Deserialize(
+                json, DesktopFences.Core.AppJsonReadContext.Default.GlobalConfig);
+
+            roundTripped.Should().NotBeNull();
+            roundTripped!.LockFences.Should().Be(locked);
+        }
     }
 }
